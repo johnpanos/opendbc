@@ -5,12 +5,18 @@ from opendbc.car.lateral import apply_driver_steer_torque_limits, common_fault_a
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai import hyundaicanfd, hyundaican
 from opendbc.car.hyundai.hyundaicanfd import CanBus
+from opendbc.car.hyundai import ev6_long_sender
 from opendbc.car.hyundai.ev6_hda2 import EV6HDA2AngleSteering
+from opendbc.car.hyundai.ev6_long_gate import may_emit, record_emitted
+from opendbc.car.hyundai.ev6_long_lateral import WindLateral
+from opendbc.car.hyundai.ev6_long_policy import BlindspotWarningState, WindLongPolicy, update_blindspot_warning
+from opendbc.car.hyundai.ev6_long_profile import is_wind_long
 from opendbc.car.hyundai.values import HyundaiFlags, Buttons, CarControllerParams, CAR
 from opendbc.car.interfaces import CarControllerBase
 
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
 LongCtrlState = structs.CarControl.Actuators.LongControlState
+GearShifter = structs.CarState.GearShifter
 
 # EPS faults if you apply torque while the steering angle is above 90 degrees for more than 1 second
 # All slightly below EPS thresholds to avoid fault
@@ -64,7 +70,21 @@ class CarController(CarControllerBase):
     self.last_button_frame = 0
     self.cancel_counter = 0
 
+    # EV6 HDA II Wind long (0x7895). Every long frame is gated: long_gate is attached by the takeover owner, and
+    # while it is None (or its can_emit is not True) update() returns no frames at all.
+    self.wind_long = is_wind_long(CP)
+    self.long_gate = None
+    self.wind_policy = WindLongPolicy() if self.wind_long else None
+    self.wind_lateral = WindLateral(CP, self.CAN) if self.wind_long else None
+    self.wind_override_frames = -1
+    self.wind_standstill = True
+    self.wind_left_warning = BlindspotWarningState()
+    self.wind_right_warning = BlindspotWarningState()
+
   def update(self, CC, CS, now_nanos):
+    if self.wind_long:
+      return self.update_wind_long(CC, CS, now_nanos)
+
     actuators = CC.actuators
     hud_control = CC.hudControl
 
@@ -126,6 +146,98 @@ class CarController(CarControllerBase):
     if self.angle_steering is not None:
       new_actuators.steeringAngleDeg = self.angle_steering.apply_angle_last
 
+    self.frame += 1
+    return new_actuators, can_sends
+
+  def update_wind_long(self, CC, CS, now_nanos):
+    """EV6 HDA II Wind long: model-angle lateral (0xCB/0x12A) and the replaced ADAS ECU long frames.
+
+    Emits nothing unless the startup gate allows it. The stock 0x7891 path does not reach this method.
+    """
+    lateral, policy = self.wind_lateral, self.wind_policy
+    assert lateral is not None and policy is not None
+    out = CS.out
+    actuators = CC.actuators
+    hud_control = CC.hudControl
+    if not may_emit(self.long_gate, now_nanos, out.canValid and not out.canTimeout):
+      self.frame += 1
+      return structs.CarControl.Actuators.new_message(), []
+
+    can_sends = []
+    ecan = self.CAN.ECAN
+    drive = out.gearShifter == GearShifter.drive
+    reverse = out.gearShifter == GearShifter.reverse
+    set_speed_in_units = hud_control.setSpeed * (CV.MS_TO_KPH if CS.is_metric else CV.MS_TO_MPH)
+
+    if self.frame % 100 == 0:
+      can_sends.append(make_tester_present_msg(0x730, ecan, suppress_response=True))
+      if self.CP.flags & HyundaiFlags.CANFD_ENABLE_BLINKERS:
+        can_sends.append(make_tester_present_msg(0x7b1, ecan, suppress_response=True))
+
+    # lateral: 0xCB every tick (inactive off drive), 0x12A status every tick
+    lat_active = lateral.update(CC, CS, now_nanos, self.frame)
+    gas_override = bool(CC.enabled and out.gasPressed and drive)
+    if out.canValid and not out.canTimeout:
+      can_sends.append(ev6_long_sender.create_angle_adas_cmd(self.packer, ecan, lateral.apply_angle_last,
+                                                             lat_active and drive, lateral.gain_last))
+      can_sends.append(ev6_long_sender.create_lfa_status(self.packer, ecan, lat_active and drive, gas_override))
+
+    # longitudinal: PE-style accel request every tick, SCC_CONTROL every second tick
+    accel_req = policy.accel_request(
+      self.frame, active=CC.enabled and CC.longActive, override=CC.cruiseControl.override,
+      accel=float(np.clip(actuators.accel, -3.5, 3.5)), speed=out.vEgo, measured_accel=out.aEgo,
+      control_state=actuators.longControlState, last_sent_accel=self.accel_last)
+
+    # ADRV template frames run on their own periods; cluster, blind-spot and reverse frames at 20 Hz; ACAN motion
+    can_sends.extend(ev6_long_sender.adrv_periodic_frames(self.frame, ecan))
+    self.wind_standstill = ev6_long_sender.ev6_standstill_flag(self.wind_standstill, out.vEgo, out.gearShifter == GearShifter.park)
+    override = CC.enabled and CC.cruiseControl.override
+    self.wind_override_frames = (self.wind_override_frames + 1 if self.wind_override_frames >= 0 else 0) if override else -1
+    cluster = ev6_long_sender.ev6_cluster_state(CS.camera_sign, self.wind_override_frames, CC.enabled, out.vEgo, None,
+                                                reverse, self.wind_standstill)
+    if self.frame % 5 == 0:
+      left_escalated = CS.left_blindspot_from_radar and CC.leftBlinker and not CC.rightBlinker
+      right_escalated = CS.right_blindspot_from_radar and CC.rightBlinker and not CC.leftBlinker
+      left_warning = update_blindspot_warning(self.wind_left_warning, left_escalated, CC.leftBlinker)
+      right_warning = update_blindspot_warning(self.wind_right_warning, right_escalated, CC.rightBlinker)
+      counter = self.frame // 5
+      can_sends.extend(ev6_long_sender.create_cluster(
+        self.packer, ecan, counter, enabled=CC.enabled, main_cruise_enabled=out.cruiseState.available,
+        v_cruise_kph=out.cruiseState.speed * CV.MS_TO_KPH, is_metric=CS.is_metric,
+        steering_available=CC.latActive or CC.enabled,
+        steering_active=bool(lat_active and lateral.gain_last != 0.0 and not out.steeringPressed),
+        distance_bars=hud_control.leadDistanceBars if CC.enabled else 0, ev6=cluster))
+      can_sends.extend(ev6_long_sender.create_blindspot_and_reverse(
+        self.packer, ecan, counter, left_blindspot=CS.left_blindspot_from_radar,
+        right_blindspot=CS.right_blindspot_from_radar, left_escalated=left_escalated, right_escalated=right_escalated,
+        drive_gear=drive, left_warning_lamp=left_warning.mirror_lamp_active,
+        right_warning_lamp=right_warning.mirror_lamp_active, left_sound_active=left_warning.sound_active,
+        right_sound_active=right_warning.sound_active, reverse=reverse, standstill=self.wind_standstill))
+
+    reverse_sign = -out.vEgoRaw if reverse else out.vEgoRaw
+    can_sends.extend(ev6_long_sender.create_acan_motion(self.frame, self.CAN.ACAN, CS.imu_yaw_rate, CS.angle_steering_angle,
+                                                        reverse_sign, CC.enabled and not CC.cruiseControl.override))
+
+    if self.frame % 2 == 0:
+      cmd = policy.scc_command(
+        enabled=CC.enabled, override=CC.cruiseControl.override, stopping=accel_req.stopping, speed=out.vEgo,
+        accel=accel_req.accel, control_state=actuators.longControlState, actuator_accel=float(actuators.accel),
+        standstill=out.standstill)
+      can_sends.append(ev6_long_sender.create_scc_control(
+        self.packer, ecan, enabled=CC.enabled, accel=cmd.accel, stop_request=cmd.stop_request,
+        cruise_standstill=cmd.cruise_standstill, gas_override=CC.cruiseControl.override, set_speed=set_speed_in_units,
+        lead_visible=False, lead_distance=0.0, lead_rel_speed=0.0, v_ego=out.vEgo, jerk_lower=cmd.jerk_lower,
+        jerk_upper=cmd.jerk_upper, stop_accel=cmd.stop_accel))
+      self.accel_last = cmd.accel
+
+    lateral.recovery.record(can_sends, self.frame)
+    record_emitted(self.long_gate, can_sends, now_nanos)
+
+    new_actuators = actuators.as_builder()
+    new_actuators.torque = 0.0
+    new_actuators.torqueOutputCan = 0
+    new_actuators.steeringAngleDeg = lateral.apply_angle_last
+    new_actuators.accel = accel_req.accel
     self.frame += 1
     return new_actuators, can_sends
 
