@@ -1,7 +1,8 @@
 from opendbc.car import Bus, get_safety_config, structs, uds
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, HyundaiSafetyFlags, CANFD_ANGLE_MODEL_BITS
-from opendbc.car.hyundai.ev6_hda2 import ev6_hda2_detected
+from opendbc.car.hyundai.ev6_hda2 import ev6_hda2_detected, ev6_hda2_identity
+from opendbc.car.hyundai.ev6_long_profile import apply_wind_long_tuning
 from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR, MRR35_RADAR_START_ADDR
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.disable_ecu import disable_ecu
@@ -43,7 +44,8 @@ class CarInterface(CarInterfaceBase):
         # this needs to be figured out for cars without an ADAS ECU
         ret.alphaLongitudinalAvailable = False
       if ret.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
-        ret.alphaLongitudinalAvailable = False  # angle steering: stock SCC only, no openpilot longitudinal yet
+        # EV6 HDA II (Wind) long: only on the identified 2025-26 camera/radar pair and never on release builds
+        ret.alphaLongitudinalAvailable = not is_release and ev6_hda2_identity(candidate, fingerprint, car_fw, CAN)
 
       if 0x1ba in fingerprint[CAN.ECAN]:
         ret.flags |= HyundaiFlags.HAS_BSM.value
@@ -158,6 +160,10 @@ class CarInterface(CarInterfaceBase):
     if ret.flags & HyundaiFlags.CANFD_ANGLE_STEERING and not ev6_hda2_detected(ret, candidate, fingerprint, car_fw, CAN):
       ret.dashcamOnly = True
       ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.noOutput)]
+      ret.openpilotLongitudinalControl = False
+      ret.pcmCruise = True
+    elif ret.openpilotLongitudinalControl and candidate == CAR.KIA_EV6_2025:
+      apply_wind_long_tuning(ret)
 
     # Car specific configuration overrides
 
