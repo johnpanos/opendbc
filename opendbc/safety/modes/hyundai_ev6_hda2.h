@@ -79,7 +79,8 @@ static bool hyundai_ev6_hda2_steer_tx(const CANPacket_t *msg) {
 
   const bool permitted = hyundai_ev6_hda2_permitted();
   const unsigned int angle_active = ((unsigned int)msg->data[9] >> 4U) & 0x3U;
-  bool valid = permitted && (GET_LEN(msg) == 32U) && (angle_active == 2U) &&
+  // the TX whitelist already fixes the length at 32 bytes
+  bool valid = permitted && (angle_active == 2U) &&
                (hyundai_common_canfd_compute_checksum(msg) == GET_BYTES_LE(msg, 0, 2));
 
   if (valid && safety.hyundai_ev6_hda2_counter_seen) {
@@ -113,7 +114,7 @@ static bool hyundai_ev6_hda2_cam_tx(const CANPacket_t *msg) {
   if (!owned) {
     hyundai_ev6_hda2_release();
   }
-  return owned && (GET_LEN(msg) == 32U) && (hyundai_common_canfd_compute_checksum(msg) == GET_BYTES_LE(msg, 0, 2));
+  return owned && (hyundai_common_canfd_compute_checksum(msg) == GET_BYTES_LE(msg, 0, 2));
 }
 
 static bool hyundai_ev6_hda2_tx(const CANPacket_t *msg) {

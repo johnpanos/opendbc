@@ -8,6 +8,7 @@ from opendbc.car.lateral import get_max_angle_delta_vm, get_max_angle_vm
 from opendbc.car.structs import CarParams
 from opendbc.car.vehicle_model import VehicleModel, calc_slip_factor
 import opendbc.safety.tests.common as common
+from opendbc.safety.tests.libsafety import libsafety_py
 import opendbc.safety.tests.hyundai_common as hyundai_common
 
 EV6_STOCK_PARAM = 0x7891
@@ -256,6 +257,70 @@ class TestHyundaiEv6Hda2Stock(hyundai_common.HyundaiButtonBase, common.CarSafety
 
     self.safety.set_controls_allowed(False)
     self.assertNotEqual(-1, self.safety.safety_fwd_hook(2, LKAS_ALT))
+
+  def test_each_permission_term_alone_withdraws_steering(self):
+    # from an owned state, each permission term turned off on its own must stop steering
+    cases = {
+      "controls": lambda: self.safety.set_controls_allowed(False),
+      "vehicle_moving": lambda: self._reset_speed_measurement(0),
+      "drive": lambda: self._rx(self._gear_msg(0)),
+      "eps_fault": lambda: self._rx(self.packer.make_can_msg_safety("MDPS", self.PT_BUS, {"MDPS_ADAS_AciFltSig_Lv2": 1})),
+      "brake": lambda: self._rx(self._user_brake_msg(1)),
+      "gas": lambda: self._rx(self._user_gas_msg(1.)),
+      "relay_malfunction": lambda: self.safety.set_relay_malfunction(True),
+    }
+    for name, withdraw in cases.items():
+      with self.subTest(term=name):
+        self._start_ownership()
+        withdraw()
+        if name != "controls":
+          self.safety.set_controls_allowed(True)  # a brake or gas frame can drop controls, so only this term is left false
+        self.assertFalse(self._tx(self._angle_cmd_msg(0, True)))
+        self.safety.set_relay_malfunction(False)
+        self._rx(self._user_brake_msg(0))
+        self._rx(self._user_gas_msg(0.))
+
+  def test_rx_checks_invalid_withdraws_steering(self):
+    self._start_ownership()
+    # missing RX-checked messages invalidate the checks at the tick, without waiting for a timeout
+    self.safety.set_timer(int(2e6))
+    self.safety.safety_tick()
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(self._angle_cmd_msg(0, True)))
+
+  def test_ownership_times_out(self):
+    self._start_ownership()
+    self.assertTrue(self._tx(self.packer.make_can_msg_safety(CAM_0x362, self.STEER_BUS, {})))
+    last_frame_ts = (self.__class__.cnt_angle_cmd - 1) * int(1e6 / self.LATERAL_FREQUENCY)
+    self.safety.set_timer(last_frame_ts + int(5e5))  # past the 300 ms owner timeout
+    self._rx_checked_msgs()
+    self.safety.set_controls_allowed(True)
+    self._reset_speed_measurement(10)
+    self.assertFalse(self._tx(self.packer.make_can_msg_safety(CAM_0x362, self.STEER_BUS, {})))
+
+  def test_cam_0x362_bad_checksum_rejected(self):
+    self._start_ownership()
+    cam = self.packer.make_can_msg_safety(CAM_0x362, self.STEER_BUS, {})
+    cam.data[0] ^= 0xFF
+    self.assertFalse(self._tx(cam))
+
+  def test_wrong_length_rejected(self):
+    self._start_ownership()
+    self.assertFalse(self._tx(libsafety_py.make_CANPacket(LKAS_ALT, self.STEER_BUS, bytes(24))))
+    self.assertFalse(self._tx(libsafety_py.make_CANPacket(CAM_0x362, self.STEER_BUS, bytes(24))))
+
+  def test_counter_jump_rejected(self):
+    self._start_ownership()
+    last = self._angle_cmd_msg(0, True, increment_timer=False)
+    jump = (int(last.data[2]) + 200) & 0xFF
+    self.assertFalse(self._tx(self._angle_cmd_msg(0, True, COUNTER=jump)))
+    self.assertTrue(self._tx(self._angle_cmd_msg(0, True, COUNTER=1)))  # the next step after the accepted counter 0
+
+  def test_torque_enable_and_gain_bounds_rejected(self):
+    self._start_ownership()
+    self.assertFalse(self._tx(self._angle_cmd_msg(0, True, ActToiSta=1)))
+    self.assertFalse(self._tx(self._angle_cmd_msg(0, True, ADAS_ACIAnglTqRedcGainVal=1.004)))  # raw 251
+    self.assertTrue(self._tx(self._angle_cmd_msg(0, True)))
 
 
 if __name__ == "__main__":
