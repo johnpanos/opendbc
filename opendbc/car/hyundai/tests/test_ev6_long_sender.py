@@ -30,11 +30,12 @@ def crc_ok(address: int, data: bytes) -> bool:
   return int.from_bytes(data[0:2], "little") == hkg_can_fd_checksum(address, None, bytearray(data))
 
 
-def scc(**overrides):
-  kwargs = dict(enabled=True, accel=0.0, stop_request=False, cruise_standstill=False, gas_override=False, set_speed=60.0,
-                main_mode_acc=True, lead_visible=False, lead_distance=0.0, lead_rel_speed=0.0, v_ego=10.0)
-  kwargs.update(overrides)
-  return snd.create_scc_control(PACKER, ECAN, **kwargs)
+def scc(*, enabled=True, accel=0.0, stop_request=False, cruise_standstill=False, gas_override=False, set_speed=60.0,
+        lead_visible=False, lead_distance=0.0, lead_rel_speed=0.0, v_ego=10.0, stop_accel=None):
+  return snd.create_scc_control(PACKER, ECAN, enabled=enabled, accel=accel, stop_request=stop_request,
+                                cruise_standstill=cruise_standstill, gas_override=gas_override, set_speed=set_speed,
+                                main_mode_acc=True, lead_visible=lead_visible, lead_distance=lead_distance,
+                                lead_rel_speed=lead_rel_speed, v_ego=v_ego, stop_accel=stop_accel)
 
 
 class TestTemplates(unittest.TestCase):
