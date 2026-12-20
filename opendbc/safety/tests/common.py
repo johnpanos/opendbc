@@ -1144,6 +1144,13 @@ class SafetyTest(SafetyTestBase):
             if attr == 'TestHyundaiCanfdLKASteeringLongEV' and current_test.startswith('TestToyota'):
               tx = list(filter(lambda m: m[0] not in [0x160, ], tx))
 
+            # the EV6 HDA II long mode's ADRV frames 0x200 and 0x345 are also sent, unchecked, by the Hyundai CAN FD LKA long EV mode
+            if attr == 'TestHyundaiEv6Hda2Long' and current_test == 'TestHyundaiCanfdLKASteeringLongEV':
+              tx = list(filter(lambda m: m[0] not in [0x200, 0x345], tx))
+
+            if attr == 'TestHyundaiEv6Hda2Long' and current_test.startswith('TestToyota'):
+              tx = list(filter(lambda m: m[0] not in [0x160, ], tx))
+
             # Volkswagen MQB longitudinal actuating message overlaps with the Subaru lateral actuating message
             if attr == 'TestVolkswagenMqbLongSafety' and current_test.startswith('TestSubaru'):
               tx = list(filter(lambda m: m[0] not in [0x122, ], tx))
