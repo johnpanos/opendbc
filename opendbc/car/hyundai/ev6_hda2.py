@@ -79,12 +79,12 @@ def replacement_requested(CP, CC, out) -> bool:
           not (out.brakePressed or out.gasPressed or out.steerFaultTemporary or out.steerFaultPermanent))
 
 
-def angle_torque_reduction_gain(steering_torque, v_ego, lat_active, last_gain):
+def angle_torque_reduction_gain(steering_torque, v_ego, lat_active, last_gain, high_speed_ceiling=0.85):
   # The angle protocol scales driver torque into a reduction gain (byte 12 of the LKAS_ALT frame)
   if not lat_active:
     return 0.0
 
-  ceiling = np.interp(v_ego, [0.5, 1.5], [1.0, 0.85])
+  ceiling = np.interp(v_ego, [0.5, 1.5], [1.0, high_speed_ceiling])
   shelf = np.interp(v_ego, [2.0, 11.0], [0.45, 0.6])
   floor = np.interp(v_ego, [2.0, 22.0], [0.1, 0.3])
   bp1 = np.interp(v_ego, [2.0, 11.0], [75.0, 125.0])
