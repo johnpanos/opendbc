@@ -27,3 +27,20 @@ def may_emit(gate: LongStartupGate | None, now_ns: int, sources_current: bool) -
 def record_emitted(gate: LongStartupGate | None, frames: list[CanData], now_ns: int) -> None:
   if gate is not None:
     gate.note_emitted(frames, now_ns)
+
+
+class OwnerGateAdapter:
+  """Binds a takeover owner to LongStartupGate.
+
+  The committed ev6_startup.Ev6Startup takes can_emit(now_ns, *, sources_current, native_ok); native_ok is the panda
+  check the host owns (fresh panda state with the 0x7895 safety), so it is supplied as a callable here.
+  """
+  def __init__(self, owner, native_ok):
+    self.owner = owner
+    self.native_ok = native_ok
+
+  def can_emit(self, now_ns: int, sources_current: bool) -> bool:
+    return self.owner.can_emit(now_ns, sources_current=sources_current, native_ok=self.native_ok() is True)
+
+  def note_emitted(self, frames: list[CanData], now_ns: int) -> None:
+    self.owner.note_emitted(frames, now_ns)
