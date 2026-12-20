@@ -1,0 +1,29 @@
+"""Fail-closed gate for every Wind long frame.
+
+The takeover (startup) owner is separate code. It provides an object with can_emit() and note_emitted(). CarController
+emits no Wind long frame unless the gate is present and can_emit() returns True for this tick. The gate object is
+attached by the startup owner; CarController never creates it.
+"""
+from typing import Protocol
+
+from opendbc.car import CanData
+
+
+class LongStartupGate(Protocol):
+  def can_emit(self, now_ns: int, sources_current: bool) -> bool:
+    """True only once the takeover has finished and the native panda, sources and control are current."""
+    ...
+
+  def note_emitted(self, frames: list[CanData], now_ns: int) -> None:
+    """Called with the frames actually returned to the card for this tick."""
+    ...
+
+
+def may_emit(gate: LongStartupGate | None, now_ns: int, sources_current: bool) -> bool:
+  """No gate, a closed gate, or a gate that does not answer exactly True means no frames."""
+  return gate is not None and gate.can_emit(now_ns, sources_current) is True
+
+
+def record_emitted(gate: LongStartupGate | None, frames: list[CanData], now_ns: int) -> None:
+  if gate is not None:
+    gate.note_emitted(frames, now_ns)
