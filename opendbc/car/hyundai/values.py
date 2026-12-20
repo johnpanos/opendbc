@@ -156,6 +156,9 @@ class HyundaiFlags(IntFlag):
   CANFD_ANGLE_STEERING = 2 ** 28
 
 
+# EV6 HDA II radar: MRR35 object tracks (0x3A5-0x3C4) on bus 0
+HYUNDAI_MRR35_RADAR_DBC = "hyundai_mrr35_radar_generated"
+
 # Safety param bits 11-13 select the angle-steering vehicle model (opendbc/safety/modes/hyundai_ev6_hda2.h)
 CANFD_ANGLE_MODEL_BITS = {
   "KIA_EV6_2025": 7 << 11,  # 0x3800
@@ -575,6 +578,7 @@ class CAR(Platforms):
     ],
     CarSpecs(wheelbase=2.9, steerRatio=14.26, tireStiffnessFactor=0.65),
     flags=HyundaiFlags.EV | HyundaiFlags.CANFD_ANGLE_STEERING,
+    dbc_dict={Bus.pt: "hyundai_canfd_generated", Bus.radar: HYUNDAI_MRR35_RADAR_DBC},
   )
   KIA_CARNIVAL_4TH_GEN = HyundaiCanFDPlatformConfig(
     [
