@@ -596,3 +596,15 @@ class RestoreTest(unittest.TestCase):
 
 if __name__ == '__main__':
   unittest.main()
+
+
+class TestRestoreAfterOwnedIsBlocked(unittest.TestCase):
+  def test_restore_fails_fast_and_close_raises_without_hanging(self):
+    # After OWNED the 0x7895 safety passes only the 0x730 tester payload, so the restore's 10 03 never reaches the ECU
+    # (the transport returns no answer). restore must report 'failed' at once on every call, and close() raises.
+    s = owned()
+    s.uds = lambda addr, payload: None  # the 0x7895 safety blocks every request except the tester payload
+    for _ in range(3):
+      self.assertEqual(s.restore(NOW + 3 * SECOND, lambda since: False), 'failed')
+    with self.assertRaises(RuntimeError):
+      s.close()

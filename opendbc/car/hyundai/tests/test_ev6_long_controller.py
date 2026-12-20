@@ -3,8 +3,11 @@ import unittest
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.hyundai.carcontroller import CarController
 from opendbc.car.hyundai.carstate import CarState
+from opendbc.car.hyundai.ev6_long_gate import OwnerGateAdapter
+from opendbc.car.hyundai.ev6_startup import QUIET_NS
 from opendbc.car.hyundai.hyundaicanfd import hkg_can_fd_checksum
 from opendbc.car.hyundai.tests.test_ev6_long_profile import wind_cp
+from opendbc.car.hyundai.tests.test_ev6_startup import NOW, owned
 from opendbc.car.hyundai.tests.test_ev6_long_sender import decode
 from opendbc.car.hyundai.values import DBC
 
@@ -21,6 +24,7 @@ class FakeGate:
     self.answer = answer
     self.can_emit_calls = []
     self.noted = []
+    self.handed_off = False
 
   def can_emit(self, now_ns, sources_current):
     self.can_emit_calls.append((now_ns, sources_current))
@@ -202,3 +206,17 @@ class TestWindFrames(WindControllerTest):
 
 if __name__ == "__main__":
   unittest.main()
+
+
+class TestHandoffFromAnyPhase(WindControllerTest):
+  def test_handoff_completes_from_any_frame_phase(self):
+    # OWNED lands ~0.2 s after 10 03. The handoff must complete inside the 1.0 s window whatever the controller's frame
+    # phase is. Before the fix the tester went out only at frame % 100 == 0, which is too late from frame 1.
+    startup = owned()
+    self.cc.long_gate = OwnerGateAdapter(startup, native_ok=lambda: True)
+    self.cc.frame = 1
+    self.now = NOW + QUIET_NS
+    for _ in range(100):
+      self.now += int(DT_CTRL * 1e9)
+      self.cc.update(self._cc(enabled=False, lat=False, long=False), self.cs, self.now)
+    self.assertTrue(startup.handed_off, startup.fault)

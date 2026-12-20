@@ -169,9 +169,13 @@ class CarController(CarControllerBase):
     reverse = out.gearShifter == GearShifter.reverse
     set_speed_in_units = hud_control.setSpeed * (CV.MS_TO_KPH if CS.is_metric else CV.MS_TO_MPH)
 
-    if self.frame % 100 == 0:
+    # The tester is in the handoff set, so it goes out every gated tick until the owner accepts that set; the takeover's
+    # first emission can land at any frame phase. After handoff it returns to the 1 Hz cadence.
+    gate = self.long_gate
+    assert gate is not None  # may_emit() above
+    if self.frame % 100 == 0 or not gate.handed_off:
       can_sends.append(make_tester_present_msg(0x730, ecan, suppress_response=True))
-      if self.CP.flags & HyundaiFlags.CANFD_ENABLE_BLINKERS:
+      if self.frame % 100 == 0 and self.CP.flags & HyundaiFlags.CANFD_ENABLE_BLINKERS:
         can_sends.append(make_tester_present_msg(0x7b1, ecan, suppress_response=True))
 
     # lateral: 0xCB every tick (inactive off drive), 0x12A status every tick
