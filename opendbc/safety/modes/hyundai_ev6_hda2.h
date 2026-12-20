@@ -25,7 +25,7 @@ static bool hyundai_ev6_hda2_permitted(void) {
 
 static bool hyundai_ev6_hda2_owned_fresh(void) {
   return safety.hyundai_ev6_hda2_owned && hyundai_ev6_hda2_permitted() &&
-         (safety_get_ts_elapsed(microsecond_timer_get(), safety.hyundai_ev6_hda2_accepted_ts) <= HYUNDAI_EV6_HDA2_OWNER_TIMEOUT_US);
+         (safety_get_ts_elapsed(safety_ts, safety.hyundai_ev6_hda2_accepted_ts) <= HYUNDAI_EV6_HDA2_OWNER_TIMEOUT_US);
 }
 
 static void hyundai_ev6_hda2_rx_hook(const CANPacket_t *msg, unsigned int pt_bus) {
@@ -101,7 +101,7 @@ static bool hyundai_ev6_hda2_steer_tx(const CANPacket_t *msg) {
   if (valid) {
     // commit ownership only after every check passes
     safety.hyundai_ev6_hda2_owned = true;
-    safety.hyundai_ev6_hda2_accepted_ts = microsecond_timer_get();
+    safety.hyundai_ev6_hda2_accepted_ts = safety_ts;
     safety.hyundai_ev6_hda2_counter_seen = true;
     safety.hyundai_ev6_hda2_counter = msg->data[2];
   }

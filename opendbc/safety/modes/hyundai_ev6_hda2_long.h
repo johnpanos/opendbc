@@ -28,7 +28,7 @@ static bool hyundai_ev6_hda2_long_permitted(void) {
 
 static bool hyundai_ev6_hda2_long_owned_fresh(void) {
   return safety.hyundai_ev6_hda2_long_owned && hyundai_ev6_hda2_long_permitted() &&
-         (safety_get_ts_elapsed(microsecond_timer_get(), safety.hyundai_ev6_hda2_long_accepted_ts) <= HYUNDAI_EV6_HDA2_OWNER_TIMEOUT_US);
+         (safety_get_ts_elapsed(safety_ts, safety.hyundai_ev6_hda2_long_accepted_ts) <= HYUNDAI_EV6_HDA2_OWNER_TIMEOUT_US);
 }
 
 static void hyundai_ev6_hda2_long_rx_hook(const CANPacket_t *msg, unsigned int pt_bus) {
@@ -243,7 +243,7 @@ static void hyundai_ev6_hda2_long_track(const CANPacket_t *msg) {
   // only frames that were sent update ownership and the inactive-accel count
   if ((msg->addr == 0xCBU) && (((msg->data[3] >> 4U) & 0xFU) == 2U)) {
     safety.hyundai_ev6_hda2_long_owned = true;
-    safety.hyundai_ev6_hda2_long_accepted_ts = microsecond_timer_get();
+    safety.hyundai_ev6_hda2_long_accepted_ts = safety_ts;
   }
 
   if (msg->addr == 0x1A0U) {
