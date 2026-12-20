@@ -59,6 +59,31 @@ def create_steering_messages(packer, CP, CAN, enabled, lat_active, apply_torque)
   return ret
 
 
+def create_angle_steering_messages(packer, CAN, enabled, lat_active, apply_angle, reduction_gain, stock_lkas_status):
+  # LKAS_ALT carries a signed 0.1 deg angle request in bits 82..95. Keep the stock camera's status fields
+  # and only override what the angle request needs.
+  values = {key: value for key, value in (stock_lkas_status or {}).items() if key not in ("CHECKSUM", "COUNTER")}
+  values.update({
+    "LKA_OptUsmSta": 0,
+    "LKA_SysIndReq": 2 if enabled else 1,
+    "StrTqReqVal": 0,
+    "ActToiSta": 0,
+    "LKA_SysWrn": 0,
+    "LKA_RcgSta": 3 if lat_active else 0,
+    "Damping_Gain": 100,
+    "FCA_ESA_CtrlSta": 0,
+  })
+  address, packed, _ = packer.make_can_msg("LKAS_ALT", CAN.ACAN, values)
+  data = bytearray(packed)
+  angle_raw = int(round(float(np.clip(apply_angle, -360.0, 360.0)) * 10.0)) & 0x3FFF
+  data[9] = (data[9] & ~0x30) | ((2 if lat_active else 1) << 4)
+  data[10] = (data[10] & 0x03) | ((angle_raw & 0x3F) << 2)
+  data[11] = (angle_raw >> 6) & 0xFF
+  data[12] = int(np.clip(round(reduction_gain / 0.004), 0, 250)) if lat_active else 0
+  data[0:2] = hkg_can_fd_checksum(address, None, data).to_bytes(2, "little")
+  return [(address, bytes(data), CAN.ACAN)]
+
+
 def create_suppress_lfa(packer, CAN, lfa_block_msg, lka_steering_alt):
   suppress_msg = "CAM_0x362" if lka_steering_alt else "CAM_0x2a4"
   msg_bytes = 32 if lka_steering_alt else 24
