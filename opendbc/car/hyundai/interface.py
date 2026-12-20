@@ -41,6 +41,8 @@ class CarInterface(CarInterfaceBase):
       if lka_steering and Ecu.adas not in [fw.ecu for fw in car_fw]:
         # this needs to be figured out for cars without an ADAS ECU
         ret.alphaLongitudinalAvailable = False
+      if ret.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+        ret.alphaLongitudinalAvailable = False  # angle steering: stock SCC only, no openpilot longitudinal yet
 
       if 0x1ba in fingerprint[CAN.ECAN]:
         ret.flags |= HyundaiFlags.HAS_BSM.value
@@ -111,6 +113,9 @@ class CarInterface(CarInterfaceBase):
         ret.flags |= HyundaiFlags.HAS_LDA_BUTTON.value
 
     # Common lateral control setup
+
+    if ret.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+      ret.steerControlType = structs.CarParams.SteerControlType.angle
 
     ret.centerToFront = ret.wheelbase * 0.4
     ret.steerActuatorDelay = 0.1

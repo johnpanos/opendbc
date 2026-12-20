@@ -7,6 +7,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.structs import CarParams
 from opendbc.car.docs_definitions import CarHarness, CarDocs, CarParts
 from opendbc.car.fw_query_definitions import FwQueryConfig, Request, p16
+from opendbc.car.lateral import AngleSteeringLimitsVM
 
 Ecu = CarParams.Ecu
 
@@ -23,6 +24,7 @@ class CarControllerParams:
     self.STEER_DRIVER_FACTOR = 1
     self.STEER_THRESHOLD = 150
     self.STEER_STEP = 1  # 100 Hz
+    self.ANGLE_LIMITS = AngleSteeringLimitsVM(360, MAX_ANGLE_RATE=5)  # deg, deg/frame; used by angle-steering cars only
 
     if CP.flags & HyundaiFlags.CANFD:
       self.STEER_MAX = 270
@@ -66,6 +68,7 @@ class HyundaiSafetyFlags(IntFlag):
   CANFD_LKA_STEER_MSG_ALT = 128
   FCEV_GAS = 256
   ALT_LIMITS_2 = 512
+  CANFD_ANGLE_STEERING = 16384
 
 
 # Hyundai/Kia/Genesis SCC (Smart Cruise Control) and steering architecture:
@@ -148,6 +151,19 @@ class HyundaiFlags(IntFlag):
   ALT_LIMITS_2 = 2 ** 26
 
   HAS_BSM = 2 ** 27  # blind spot monitoring
+
+  # CAN FD angle steering (EV6 HDA II stock-SCC profile). Adds safety param CANFD_ANGLE_STEERING and a model bank.
+  CANFD_ANGLE_STEERING = 2 ** 28
+
+
+# Safety param bits 11-13 select the angle-steering vehicle model (opendbc/safety/modes/hyundai_ev6_hda2.h)
+CANFD_ANGLE_MODEL_BITS = {
+  "KIA_EV6_2025": 7 << 11,  # 0x3800
+}
+
+# EV6 HDA II (2026 build) ECU firmware, for FW matching of CAR.KIA_EV6_2025
+EV6_2026_HDA2_CAMERA_FW = b'\xf1\x00CV  MFC  AT USA LHD 1.00 1.04 99210-XG600 250922'
+EV6_2026_HDA2_RADAR_FW = b'\xf1\x00CV__ RDR -----      1.00 1.02 99110-XG600         '
 
 
 @dataclass
@@ -552,6 +568,13 @@ class CAR(Platforms):
     ],
     CarSpecs(wheelbase=2.9, steerRatio=16, tireStiffnessFactor=0.65),
     flags=HyundaiFlags.EV,
+  )
+  KIA_EV6_2025 = HyundaiCanFDPlatformConfig(
+    [
+      HyundaiCarDocs("Kia EV6 (with HDA I) 2025", "Highway Driving Assist I", car_parts=CarParts.common([CarHarness.hyundai_p])),
+    ],
+    CarSpecs(wheelbase=2.9, steerRatio=14.26, tireStiffnessFactor=0.65),
+    flags=HyundaiFlags.EV | HyundaiFlags.CANFD_ANGLE_STEERING,
   )
   KIA_CARNIVAL_4TH_GEN = HyundaiCanFDPlatformConfig(
     [
