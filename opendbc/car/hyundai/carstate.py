@@ -30,6 +30,12 @@ class CarState(CarStateBase):
     self.main_buttons: deque = deque([Buttons.NONE] * PREV_BUTTON_SAMPLES, maxlen=PREV_BUTTON_SAMPLES)
     self.lda_button = 0
 
+    # CAN FD angle steering (EV6 HDA II), see update_canfd
+    self.angle_reference = None
+    self.angle_steering_angle = 0.
+    self.angle_steering_fault = False
+    self.angle_lkas_status = None
+
     self.gear_msg_canfd = "ACCELERATOR" if CP.flags & HyundaiFlags.EV else \
                           "GEAR_ALT" if CP.flags & HyundaiFlags.CANFD_ALT_GEARS else \
                           "GEAR_ALT_2" if CP.flags & HyundaiFlags.CANFD_ALT_GEARS_2 else \
@@ -240,10 +246,22 @@ class CarState(CarStateBase):
     ret.steeringTorqueEps = cp.vl["MDPS"]["MDPS_OutTqVal"]
     ret.steeringPressed = self.update_steering_pressed(abs(ret.steeringTorque) > self.params.STEER_THRESHOLD, 5)
     ret.steerFaultTemporary = cp.vl["MDPS"]["MDPS_LkaFailSta"] != 0
+    if self.CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+      # the angle controller tracks the EPS-estimated angle; the reference pairs it with the wheel angle
+      angle_fault = int(cp.vl["MDPS"]["MDPS_ADAS_AciFltSig_Lv2"])
+      eps_angle = cp.vl["MDPS"]["MDPS_EstStrAnglVal"]
+      wheel_ns = cp.ts_nanos["STEERING_SENSORS"]["STEERING_ANGLE"]
+      eps_ns = cp.ts_nanos["MDPS"]["MDPS_EstStrAnglVal"]
+      self.angle_reference = (min(wheel_ns, eps_ns), eps_angle, ret.steeringAngleDeg - eps_angle) if (
+        not angle_fault and wheel_ns and eps_ns and abs(wheel_ns - eps_ns) <= 20_000_000 and abs(eps_angle) <= 360.) else None
+      self.angle_steering_angle = eps_angle
+      self.angle_steering_fault = bool(angle_fault)
+      ret.steerFaultTemporary |= self.angle_steering_fault
 
     # TODO: alt signal usage may be described by cp.vl['BLINKERS']['USE_ALT_LAMP']
     left_blinker_sig, right_blinker_sig = "LEFT_LAMP", "RIGHT_LAMP"
-    if self.CP.carFingerprint == CAR.HYUNDAI_KONA_EV_2ND_GEN:
+    if self.CP.carFingerprint == CAR.HYUNDAI_KONA_EV_2ND_GEN or (self.CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING and
+                                                                  cp.vl["BLINKERS"]["USE_ALT_LAMP"] == 1):
       left_blinker_sig, right_blinker_sig = "LEFT_LAMP_ALT", "RIGHT_LAMP_ALT"
     ret.leftBlinker, ret.rightBlinker = self.update_blinker_from_lamp(50, cp.vl["BLINKERS"][left_blinker_sig],
                                                                       cp.vl["BLINKERS"][right_blinker_sig])
@@ -284,6 +302,10 @@ class CarState(CarStateBase):
     if self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG:
       self.lfa_block_msg = copy.copy(cp_cam.vl["CAM_0x362"] if self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT
                                           else cp_cam.vl["CAM_0x2a4"])
+      if self.CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+        # the camera's LKAS message is the template for our angle command
+        self.angle_lkas_status = copy.copy(cp_cam.vl["LKAS_ALT" if self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT
+                                                     else "LKAS"])
 
     ret.buttonEvents = [*create_button_events(self.cruise_buttons[-1], prev_cruise_buttons, BUTTONS_DICT),
                         *create_button_events(self.main_buttons[-1], prev_main_buttons, {1: ButtonType.mainCruise}),
@@ -295,15 +317,29 @@ class CarState(CarStateBase):
 
   def get_can_parsers_canfd(self, CP):
     msgs = []
+    cam_msgs = []
     if not (CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS):
       # TODO: this can be removed once we add dynamic support to vl_all
       msgs += [
         # this message is 50Hz but the ECU frequently stops transmitting for ~0.5s
-        ("CRUISE_BUTTONS", 1)
+        ("CRUISE_BUTTONS", 50 if CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING else 1)
       ]
+    if CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
+      # angle steering inputs are state and safety inputs, so they also gate canValid/canTimeout
+      msgs += [
+        ("SCC_CONTROL", 50),
+        ("ACCELERATOR", 100),
+        ("TCS", 50),
+        ("WHEEL_SPEEDS", 100),
+        ("MDPS", 100),
+        ("STEERING_SENSORS", 100),
+        ("DOORS_SEATBELTS", 10),
+        ("BLINKERS", 10),
+      ]
+      cam_msgs += [("LKAS_ALT" if CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT else "LKAS", math.nan)]
     return {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], msgs, CanBus(CP).ECAN),
-      Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CanBus(CP).CAM),
+      Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], cam_msgs, CanBus(CP).CAM),
     }
 
   def get_can_parsers(self, CP):
