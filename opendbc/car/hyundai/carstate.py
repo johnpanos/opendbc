@@ -6,6 +6,7 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import Bus, create_button_events, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.hyundai.hyundaicanfd import CanBus
+from opendbc.car.hyundai.ev6_long_profile import is_wind_long
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, Buttons, CarControllerParams
 from opendbc.car.interfaces import CarStateBase
 
@@ -14,6 +15,12 @@ ButtonType = structs.CarState.ButtonEvent.Type
 PREV_BUTTON_SAMPLES = 8
 CLUSTER_SAMPLE_RATE = 20  # frames
 STANDSTILL_THRESHOLD = 12 * 0.03125
+
+# EV6 HDA II Wind long inputs: corner radar side flags (BLINDSPOTS_FRONT_CORNER_2) and their freshness
+WIND_BSM_LEFT_MASK = 0x10
+WIND_BSM_RIGHT_MASK = 0x08
+WIND_BSM_MAX_AGE_NS = 200_000_000
+WIND_SIGN_MAX_AGE_NS = 1_000_000_000
 
 # Cancel button can sometimes be ACC pause/resume button, main button can also enable on some cars
 ENABLE_BUTTONS = (Buttons.RES_ACCEL, Buttons.SET_DECEL, Buttons.CANCEL)
@@ -35,6 +42,12 @@ class CarState(CarStateBase):
     self.angle_steering_angle = 0.
     self.angle_steering_fault = False
     self.angle_lkas_status = None
+
+    # EV6 HDA II Wind long receive-only inputs (see _update_wind_long_inputs)
+    self.imu_yaw_rate = 0.0
+    self.camera_sign = None
+    self.left_blindspot_from_radar = False
+    self.right_blindspot_from_radar = False
 
     self.gear_msg_canfd = "ACCELERATOR" if CP.flags & HyundaiFlags.EV else \
                           "GEAR_ALT" if CP.flags & HyundaiFlags.CANFD_ALT_GEARS else \
@@ -268,6 +281,8 @@ class CarState(CarStateBase):
     if self.CP.flags & HyundaiFlags.HAS_BSM:
       ret.leftBlindspot = bool(cp.vl["ADAS_CMD_50_50ms"]["BCW_LtIndSta"])
       ret.rightBlindspot = bool(cp.vl["ADAS_CMD_50_50ms"]["BCW_RtIndSta"])
+    if is_wind_long(self.CP):
+      self._update_wind_long_inputs(cp, ret)
 
     # cruise state
     # CAN FD cars enable on main button press, set available if no TCS faults preventing engagement
@@ -315,6 +330,28 @@ class CarState(CarStateBase):
 
     return ret
 
+  def _update_wind_long_inputs(self, cp, ret):
+    # Receive-only (nan frequency in the parser), so they never gate canValid. now_ns is the 100 Hz wheel clock.
+    now_ns = cp.ts_nanos["WHEEL_SPEEDS"]["WHL_SpdFLVal"]
+    self.imu_yaw_rate = cp.vl["IMU_01_10ms"]["IMU_YawRtVal"]
+
+    # The camera's speed-limit sign (FR_CMR_02_100ms) is relayed into 0x162 like the stock ADAS ECU did; None when stale.
+    sign_ts = cp.ts_nanos["FR_CMR_02_100ms"]["ISLW_SpdCluMainDis"]
+    self.camera_sign = None
+    if sign_ts > 0 and 0 <= now_ns - sign_ts < WIND_SIGN_MAX_AGE_NS:
+      sign = cp.vl["FR_CMR_02_100ms"]
+      self.camera_sign = (int(sign["ISLW_SpdCluMainDis"]), int(sign["ISLW_SysSta"]), int(sign["ISLA_SpdWrn"]),
+                          int(sign["ISLA_AddtnlSign"]), int(sign["ISLA_OptUsmSta"]))
+
+    corner_ts = cp.ts_nanos["BLINDSPOTS_FRONT_CORNER_2"]["CHECKSUM"]
+    self.left_blindspot_from_radar = self.right_blindspot_from_radar = False
+    if corner_ts > 0 and 0 <= now_ns - corner_ts <= WIND_BSM_MAX_AGE_NS:
+      state = int(cp.vl["BLINDSPOTS_FRONT_CORNER_2"]["SIDE_DETECT_STATE"])
+      self.left_blindspot_from_radar = bool(state & WIND_BSM_LEFT_MASK)
+      self.right_blindspot_from_radar = bool(state & WIND_BSM_RIGHT_MASK)
+      ret.leftBlindspot |= self.left_blindspot_from_radar
+      ret.rightBlindspot |= self.right_blindspot_from_radar
+
   def get_can_parsers_canfd(self, CP):
     msgs = []
     cam_msgs = []
@@ -337,6 +374,9 @@ class CarState(CarStateBase):
         ("BLINKERS", 10),
       ]
       cam_msgs += [("LKAS_ALT" if CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT else "LKAS", math.nan)]
+    if is_wind_long(CP):
+      # receive-only inputs for the Wind long frames: never gate CAN validity
+      msgs += [("IMU_01_10ms", math.nan), ("FR_CMR_02_100ms", math.nan), ("BLINDSPOTS_FRONT_CORNER_2", math.nan)]
     return {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], msgs, CanBus(CP).ECAN),
       Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], cam_msgs, CanBus(CP).CAM),
