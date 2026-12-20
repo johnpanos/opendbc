@@ -70,6 +70,12 @@ class TestWindLongProfile(unittest.TestCase):
     self.assertFalse(cp.openpilotLongitudinalControl)
     self.assertTrue(cp.dashcamOnly)
 
+  def test_init_never_silences_adas_ecu_for_wind_long(self):
+    sent = []
+    cp = wind_cp(alpha_long=True, is_release=False)
+    CarInterface.init(cp, lambda *args: [], lambda *args: sent.append(args))
+    self.assertEqual(sent, [])
+
   def test_closer_stopped_gap_only_for_wind_long(self):
     self.assertEqual(ev6_closer_stopped_gap_m(wind_cp(alpha_long=True, is_release=False)), 1.5)
     self.assertEqual(EV6_CLOSER_STOPPED_GAP_M, 1.5)
