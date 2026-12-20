@@ -9,6 +9,7 @@ class FakeGate:
     self.answer = answer
     self.can_emit_calls = []
     self.noted = []
+    self.handed_off = False
 
   def can_emit(self, now_ns, sources_current):
     self.can_emit_calls.append((now_ns, sources_current))

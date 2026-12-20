@@ -10,6 +10,11 @@ from opendbc.car import CanData
 
 
 class LongStartupGate(Protocol):
+  @property
+  def handed_off(self) -> bool:
+    """True once the first replacement set was accepted; until then the tester goes out every tick."""
+    ...
+
   def can_emit(self, now_ns: int, sources_current: bool) -> bool:
     """True only once the takeover has finished and the native panda, sources and control are current."""
     ...
@@ -38,6 +43,10 @@ class OwnerGateAdapter:
   def __init__(self, owner, native_ok):
     self.owner = owner
     self.native_ok = native_ok
+
+  @property
+  def handed_off(self) -> bool:
+    return self.owner.handed_off is True
 
   def can_emit(self, now_ns: int, sources_current: bool) -> bool:
     return self.owner.can_emit(now_ns, sources_current=sources_current, native_ok=self.native_ok() is True)
