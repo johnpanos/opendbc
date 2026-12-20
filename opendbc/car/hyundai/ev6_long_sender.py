@@ -139,7 +139,7 @@ def _message_with_signals(packer, address: int, bus: int, counter: int, message_
 
 
 def create_scc_control(packer, bus: int, *, enabled: bool, accel: float, stop_request: bool, cruise_standstill: bool,
-                       gas_override: bool, set_speed: float, main_mode_acc: bool, lead_visible: bool,
+                       gas_override: bool, set_speed: float, lead_visible: bool,
                        lead_distance: float, lead_rel_speed: float, v_ego: float, jerk_lower: float = 1.0,
                        jerk_upper: float = 3.0, stop_accel: float | None = None) -> CanData:
   """SCC_CONTROL (0x1A0, 50 Hz) in the stock EV6 HDA II state encoding. COUNTER is auto-incremented by the packer.

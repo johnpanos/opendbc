@@ -34,7 +34,7 @@ def scc(*, enabled=True, accel=0.0, stop_request=False, cruise_standstill=False,
         lead_visible=False, lead_distance=0.0, lead_rel_speed=0.0, v_ego=10.0, stop_accel=None):
   return snd.create_scc_control(PACKER, ECAN, enabled=enabled, accel=accel, stop_request=stop_request,
                                 cruise_standstill=cruise_standstill, gas_override=gas_override, set_speed=set_speed,
-                                main_mode_acc=True, lead_visible=lead_visible, lead_distance=lead_distance,
+                                lead_visible=lead_visible, lead_distance=lead_distance,
                                 lead_rel_speed=lead_rel_speed, v_ego=v_ego, stop_accel=stop_accel)
 
 

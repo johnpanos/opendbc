@@ -2,8 +2,8 @@ import unittest
 
 from opendbc.car import DT_CTRL, structs
 from opendbc.car.hyundai import ev6_long_policy as policy_mod
-from opendbc.car.hyundai.ev6_long_policy import (AccelRequest, StopState, WindLongPolicy, jerk_limited_integrator,
-                                                 update_stop_latch)
+from opendbc.car.hyundai.ev6_long_policy import (AccelRequest, BlindspotWarningState, StopState, WindLongPolicy,
+                                                 jerk_limited_integrator, update_blindspot_warning, update_stop_latch)
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 
@@ -198,6 +198,27 @@ class TestFullStopSequence(unittest.TestCase):
                                control_state=LongCtrlState.starting, actuator_accel=0.0, standstill=True)
       held.append(cmd.stop_request)
     self.assertEqual(held, [True] * 6 + [False, False])
+
+
+class TestBlindspotWarning(unittest.TestCase):
+  def test_no_warning_without_blinker(self):
+    state = BlindspotWarningState()
+    out = update_blindspot_warning(state, escalated=True, blinker=False)
+    self.assertFalse(out.mirror_lamp_active)
+    self.assertFalse(out.sound_active)
+
+  def test_one_chime_per_escalation_while_blinking(self):
+    state = BlindspotWarningState()
+    sounds = [update_blindspot_warning(state, escalated=True, blinker=True).sound_active for _ in range(40)]
+    self.assertTrue(sounds[0])
+    self.assertEqual(sum(sounds), policy_mod.BLINDSPOT_WARNING_SOUND_SAMPLES)
+    self.assertFalse(any(sounds[policy_mod.BLINDSPOT_WARNING_SOUND_SAMPLES:]))
+
+  def test_mirror_lamp_flashes_during_escalation(self):
+    state = BlindspotWarningState()
+    lamps = [update_blindspot_warning(state, escalated=True, blinker=True).mirror_lamp_active for _ in range(40)]
+    self.assertTrue(any(lamps))
+    self.assertFalse(all(lamps))
 
 
 if __name__ == "__main__":
