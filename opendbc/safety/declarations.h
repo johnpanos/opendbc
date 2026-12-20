@@ -336,6 +336,12 @@ typedef struct {
   uint8_t hyundai_ev6_hda2_counter;
   uint32_t hyundai_ev6_hda2_accepted_ts;
   // <<< EV6 HDA II stock SCC <<<
+  // >>> EV6 HDA II long >>>
+  bool hyundai_ev6_hda2_long_owned;  // openpilot's CAN 0xCB angle command was accepted recently, CAM_0x362 is held back
+  uint32_t hyundai_ev6_hda2_long_accepted_ts;
+  bool hyundai_ev6_hda2_long_rearm_blocked;  // a main button or cancel holds controls off until a clean button sample
+  uint8_t hyundai_ev6_hda2_long_inactive_accel;  // consecutive inactive 0x1A0 frames
+  // <<< EV6 HDA II long <<<
 
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
@@ -385,6 +391,9 @@ typedef struct {
   // >>> EV6 HDA II stock SCC >>>
   bool hyundai_ev6_hda2_stock;
   // <<< EV6 HDA II stock SCC <<<
+  // >>> EV6 HDA II long >>>
+  bool hyundai_ev6_hda2_long;
+  // <<< EV6 HDA II long <<<
 
   bool nissan_alt_eps;
 

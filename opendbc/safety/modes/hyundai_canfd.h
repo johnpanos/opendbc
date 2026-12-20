@@ -6,6 +6,9 @@
 // >>> EV6 HDA II stock SCC >>>
 #include "opendbc/safety/modes/hyundai_ev6_hda2.h"
 // <<< EV6 HDA II stock SCC <<<
+// >>> EV6 HDA II long >>>
+#include "opendbc/safety/modes/hyundai_ev6_hda2_long.h"
+// <<< EV6 HDA II long <<<
 
 #define HYUNDAI_CANFD_CRUISE_BUTTON_TX_MSGS(bus) \
   {0x1CF, (bus), 8, .check_relay = false},  /* CRUISE_BUTTON */   \
@@ -90,7 +93,13 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
       cruise_button = (msg->data[4] >> 4) & 0x7U;
       main_button = GET_BIT(msg, 34U);
     }
-    hyundai_common_cruise_buttons_check(cruise_button, main_button);
+    // >>> EV6 HDA II long >>>
+    if (safety_setup.hyundai_ev6_hda2_long) {
+      hyundai_ev6_hda2_long_buttons_check(cruise_button, main_button, GET_BIT(msg, 21U));
+    } else {
+      hyundai_common_cruise_buttons_check(cruise_button, main_button);
+    }
+    // <<< EV6 HDA II long <<<
   }
 
   // gas press, different for EV, hybrid, and ICE models
@@ -132,6 +141,11 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
     hyundai_ev6_hda2_rx_hook(msg, pt_bus);
   }
   // <<< EV6 HDA II stock SCC <<<
+  // >>> EV6 HDA II long >>>
+  if (safety_setup.hyundai_ev6_hda2_long) {
+    hyundai_ev6_hda2_long_rx_hook(msg, pt_bus);
+  }
+  // <<< EV6 HDA II long <<<
 }
 
 static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
@@ -278,8 +292,13 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   // >>> EV6 HDA II stock SCC >>>
   safety_setup.hyundai_ev6_hda2_stock = (param == HYUNDAI_EV6_HDA2_STOCK_PARAM);
   // <<< EV6 HDA II stock SCC <<<
+  // >>> EV6 HDA II long >>>
+  safety_setup.hyundai_ev6_hda2_long = (param == HYUNDAI_EV6_HDA2_LONG_PARAM);
+  // <<< EV6 HDA II long <<<
   if (safety_setup.hyundai_ev6_hda2_stock) {
     ret = hyundai_ev6_hda2_init();
+  } else if (safety_setup.hyundai_ev6_hda2_long) {
+    ret = hyundai_ev6_hda2_long_init();
   } else if (safety_setup.hyundai_longitudinal) {
     if (safety_setup.hyundai_canfd_lka_steer_msg) {
       static const RxCheck hyundai_canfd_lka_steer_msg_long_rx_checks[] = {
@@ -379,15 +398,28 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   return ret;
 }
 
+// >>> EV6 HDA II long >>>
+static bool hyundai_canfd_tx_dispatch(const CANPacket_t *msg) {
+  return safety_setup.hyundai_ev6_hda2_long ? hyundai_ev6_hda2_long_tx(msg) : hyundai_canfd_tx_hook(msg);
+}
+
+static bool hyundai_canfd_fwd_dispatch(int bus_num, int addr) {
+  // the stock-SCC and long modes each block their own camera and radar frames
+  return hyundai_ev6_hda2_fwd_hook(bus_num, addr) || hyundai_ev6_hda2_long_fwd_hook(bus_num, addr);
+}
+// <<< EV6 HDA II long <<<
+
 static const safety_hooks hyundai_canfd_hooks = {
   .init = hyundai_canfd_init,
   .rx = hyundai_canfd_rx_hook,
-  .tx = hyundai_canfd_tx_hook,
+  // >>> EV6 HDA II long >>>
+  .tx = hyundai_canfd_tx_dispatch,
+  // <<< EV6 HDA II long <<<
   .get_counter = hyundai_canfd_get_counter,
   .get_checksum = hyundai_canfd_get_checksum,
   .compute_checksum = hyundai_common_canfd_compute_checksum,
   // >>> EV6 HDA II stock SCC >>>
-  .fwd = hyundai_ev6_hda2_fwd_hook,
+  .fwd = hyundai_canfd_fwd_dispatch,
   // <<< EV6 HDA II stock SCC <<<
 };
 
