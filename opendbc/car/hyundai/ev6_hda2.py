@@ -26,8 +26,13 @@ def is_ev6_hda2(CP) -> bool:
           CP.safetyConfigs[0].safetyParam == EV6_HDA2_STOCK_PARAM)
 
 
-def ev6_hda2_identity(candidate, fingerprint, car_fw, CAN) -> bool:
-  """Firmware and bus topology of the 2025-26 EV6 HDA II camera/radar pair, independent of the safety word."""
+def ev6_hda2_identity(candidate, fingerprint, car_fw, CAN, require_adas_scc: bool = True) -> bool:
+  """Firmware and bus topology of the 2025-26 EV6 HDA II camera/radar pair, independent of the safety word.
+
+  require_adas_scc=False drops the ADAS ECU's own SCC_CONTROL (0x1A0) from the bus check. After a Wind long drive the
+  ECU stays silent (the long safety only passes tester-present, so it can't be restored) until its session times out
+  or the car powers down; a quick restart fingerprints without 0x1A0. Long replaces 0x1A0 itself, so it doesn't need it,
+  and upstream deletes AlphaLongitudinalEnabled whenever alphaLongitudinalAvailable is False."""
   ev6_camera = {bytes(fw.fwVersion) for fw in car_fw if fw.ecu == Ecu.fwdCamera and fw.address == 0x7c4 and
                 fw.subAddress == 0 and bytes(fw.fwVersion).startswith(b"\xf1\x00")}
   ev6_radar = {bytes(fw.fwVersion) for fw in car_fw if fw.ecu == Ecu.fwdRadar and fw.address == 0x7d0 and
@@ -38,7 +43,8 @@ def ev6_hda2_identity(candidate, fingerprint, car_fw, CAN) -> bool:
           (CAN.ACAN, CAN.ECAN, CAN.CAM) == (0, 1, 2) and
           all(fingerprint[CAN.CAM].get(address) == 32 for address in (0x110, 0x362)) and
           all(fingerprint[CAN.ECAN].get(address) == length for address, length in
-              ((0x35, 32), (0xa0, 24), (0xea, 24), (0x175, 24), (0x1a0, 32), (0x1cf, 8))))
+              ((0x35, 32), (0xa0, 24), (0xea, 24), (0x175, 24), (0x1cf, 8))) and
+          (not require_adas_scc or fingerprint[CAN.ECAN].get(0x1a0) == 32))
 
 
 # 2025-26 EV6 HDA II ADAS ECU (0x730) firmware: required, with the camera and radar, before Wind long is allowed
@@ -55,9 +61,12 @@ def ev6_hda2_detected(ret, candidate, fingerprint, car_fw, CAN) -> bool:
 
   The LONG bit is only present when openpilot longitudinal was selected (Wind long, 0x7895).
   """
-  if len(ret.safetyConfigs) != 1 or not ev6_hda2_identity(candidate, fingerprint, car_fw, CAN):
+  if len(ret.safetyConfigs) != 1:
     return False
   safety_param = ret.safetyConfigs[0].safetyParam
+  # stock SCC needs the ECU's own 0x1A0 on the bus; Wind long replaces it
+  if not ev6_hda2_identity(candidate, fingerprint, car_fw, CAN, require_adas_scc=safety_param != EV6_HDA2_LONG_PARAM):
+    return False
   if safety_param == EV6_HDA2_LONG_PARAM:
     return bool(ret.openpilotLongitudinalControl)
   return safety_param == EV6_HDA2_STOCK_PARAM
