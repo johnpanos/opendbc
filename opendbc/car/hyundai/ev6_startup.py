@@ -134,9 +134,13 @@ def _neutral(scc: bytes, angle: bytes) -> bool:
 
 
 class Ev6Startup:
-  def __init__(self, uds: UdsTransport, admission: Callable[[], bool], prepared: Ready):
+  def __init__(self, uds: UdsTransport, admission: Callable[[], bool], prepared: Ready,
+               clock: Callable[[], int] | None = None):
     self.uds = uds
     self.admission = admission
+    # UDS queries block, so the quiet window must start when the 28 03 01 ack arrives, not at the tick's now_ns:
+    # frames the ECU sent while the query was in flight are stamped after now_ns but before the ack.
+    self.clock = clock
     self.phase = Phase.PENDING if prepared is Ready.PENDING else Phase.STOCK
     self.fault: str | None = None
     self.session_attempted = self.takeover_attempted = False
@@ -166,8 +170,11 @@ class Ev6Startup:
     self.takeover_attempted = True
     if not self._query(COMM_DISABLE):
       return self._fail('28 03 01 not acknowledged')
-    self.ack_floor_ns = now_ns
-    self.quiet_deadline_ns = now_ns + QUIET_NS
+    acked_ns = self.clock() if self.clock is not None else now_ns
+    if acked_ns < now_ns:
+      return self._fail('clock reversed during takeover')
+    self.ack_floor_ns = acked_ns
+    self.quiet_deadline_ns = acked_ns + QUIET_NS
     self.phase = Phase.QUIET
     return 'quiet'
 

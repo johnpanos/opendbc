@@ -309,6 +309,31 @@ class QuietTest(unittest.TestCase):
     self.assertEqual(s.confirm_quiet(NOW + QUIET_NS - 1, [], sources_current=True), 'quiet')
     self.assertIs(s.phase, Phase.QUIET)
 
+  def test_quiet_window_starts_at_the_ack_not_the_tick(self):
+    # The blocking 10 03 / 28 03 01 exchange took ~100 ms on the car; the ECU's last frames before the ack are
+    # stamped inside that exchange and must not count as transmitting after the ack.
+    acked = NOW + 100_000_000
+    s = Ev6Startup(FakeUds(), lambda: True, Ready.PENDING, clock=lambda: acked)
+    self.assertEqual(attempt(s), 'quiet')
+    self.assertEqual(s.ack_floor_ns, acked)
+    self.assertEqual(s.quiet_deadline_ns, acked + QUIET_NS)
+    self.assertEqual(s.started_ns, NOW)  # the handoff deadline still runs from the tick (stricter)
+    self.assertEqual(s.confirm_quiet(acked + QUIET_NS - 1, [], sources_current=True), 'quiet')
+    self.assertEqual(s.confirm_quiet(acked + QUIET_NS, [], sources_current=True), 'owned')
+
+  def test_claimed_frame_after_the_ack_still_aborts_with_clock(self):
+    acked = NOW + 100_000_000
+    s = Ev6Startup(FakeUds(), lambda: True, Ready.PENDING, clock=lambda: acked)
+    self.assertEqual(attempt(s), 'quiet')
+    self.assertEqual(s.confirm_quiet(acked + 2, [(acked + 1, [(0xCB, b'\x00' * 24, 1)])], sources_current=True), 'abort')
+    self.assertIn('0x0CB', s.fault)
+
+  def test_ack_clock_before_tick_fails_closed(self):
+    s = Ev6Startup(FakeUds(), lambda: True, Ready.PENDING, clock=lambda: NOW - 1)
+    self.assertEqual(attempt(s), 'abort')
+    self.assertIn('clock reversed', s.fault)
+    self.assertEqual(s.uds.calls[-3:], RESTORE_SEQ)
+
 
 class MaintainTest(unittest.TestCase):
   def test_tester_sent_once_per_second_after_handoff(self):
