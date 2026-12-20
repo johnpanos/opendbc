@@ -328,6 +328,15 @@ typedef struct {
 
   uint8_t hyundai_last_button_interaction;  // button messages since the user pressed an enable button
 
+  // >>> EV6 HDA II stock SCC >>>
+  bool hyundai_ev6_hda2_drive;
+  bool hyundai_ev6_hda2_eps_fault;
+  bool hyundai_ev6_hda2_owned;  // openpilot's LKAS_ALT was accepted recently, the camera's steering frames are replaced
+  bool hyundai_ev6_hda2_counter_seen;
+  uint8_t hyundai_ev6_hda2_counter;
+  uint32_t hyundai_ev6_hda2_accepted_ts;
+  // <<< EV6 HDA II stock SCC <<<
+
   bool tesla_stock_aeb;
   // Only rising edges while controls are not allowed are considered for these systems:
   // TODO: Only LKAS (non-emergency) is currently supported since we've only seen it
@@ -373,6 +382,9 @@ typedef struct {
   bool hyundai_legacy;
   bool hyundai_canfd_alt_buttons;
   bool hyundai_canfd_lka_steer_msg_alt;
+  // >>> EV6 HDA II stock SCC >>>
+  bool hyundai_ev6_hda2_stock;
+  // <<< EV6 HDA II stock SCC <<<
 
   bool nissan_alt_eps;
 

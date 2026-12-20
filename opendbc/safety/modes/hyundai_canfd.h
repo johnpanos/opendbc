@@ -3,6 +3,9 @@
 
 #include "opendbc/safety/declarations.h"
 #include "opendbc/safety/modes/hyundai_common.h"
+// >>> EV6 HDA II stock SCC >>>
+#include "opendbc/safety/modes/hyundai_ev6_hda2.h"
+// <<< EV6 HDA II stock SCC <<<
 
 #define HYUNDAI_CANFD_CRUISE_BUTTON_TX_MSGS(bus) \
   {0x1CF, (bus), 8, .check_relay = false},  /* CRUISE_BUTTON */   \
@@ -123,6 +126,12 @@ static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
     bool cruise_engaged = (cruise_status == 1U) || (cruise_status == 2U);
     hyundai_common_cruise_state_check(cruise_engaged);
   }
+
+  // >>> EV6 HDA II stock SCC >>>
+  if (safety_setup.hyundai_ev6_hda2_stock) {
+    hyundai_ev6_hda2_rx_hook(msg, pt_bus);
+  }
+  // <<< EV6 HDA II stock SCC <<<
 }
 
 static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
@@ -147,7 +156,14 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
 
   // steering
   const unsigned int steer_addr = (safety_setup.hyundai_canfd_lka_steer_msg && !safety_setup.hyundai_longitudinal) ? hyundai_canfd_get_lka_addr() : 0x12aU;
-  if (msg->addr == steer_addr) {
+  // >>> EV6 HDA II stock SCC >>>
+  const bool ev6_stock_frame = safety_setup.hyundai_ev6_hda2_stock && ((msg->addr == 0x110U) || (msg->addr == 0x362U));
+  if (ev6_stock_frame) {
+    tx = hyundai_ev6_hda2_tx(msg);
+  }
+  // <<< EV6 HDA II stock SCC <<<
+
+  if ((msg->addr == steer_addr) && !ev6_stock_frame) {
     int desired_torque = from_offset((GET_BYTES_LE(msg, 5, 2) >> 1U) & 0x7FFU, 1024);
     bool steer_req = GET_BIT(msg, 52U);
 
@@ -259,7 +275,12 @@ static safety_config hyundai_canfd_init(uint16_t param) {
   safety_setup.hyundai_canfd_lka_steer_msg_alt = GET_FLAG(param, HYUNDAI_PARAM_CANFD_LKA_STEER_MSG_ALT);
 
   safety_config ret;
-  if (safety_setup.hyundai_longitudinal) {
+  // >>> EV6 HDA II stock SCC >>>
+  safety_setup.hyundai_ev6_hda2_stock = (param == HYUNDAI_EV6_HDA2_STOCK_PARAM);
+  // <<< EV6 HDA II stock SCC <<<
+  if (safety_setup.hyundai_ev6_hda2_stock) {
+    ret = hyundai_ev6_hda2_init();
+  } else if (safety_setup.hyundai_longitudinal) {
     if (safety_setup.hyundai_canfd_lka_steer_msg) {
       static const RxCheck hyundai_canfd_lka_steer_msg_long_rx_checks[] = {
         HYUNDAI_CANFD_STD_BUTTONS_RX_CHECKS(1)
@@ -365,6 +386,9 @@ static const safety_hooks hyundai_canfd_hooks = {
   .get_counter = hyundai_canfd_get_counter,
   .get_checksum = hyundai_canfd_get_checksum,
   .compute_checksum = hyundai_common_canfd_compute_checksum,
+  // >>> EV6 HDA II stock SCC >>>
+  .fwd = hyundai_ev6_hda2_fwd_hook,
+  // <<< EV6 HDA II stock SCC <<<
 };
 
 #endif  // SAFETY_MODES_HYUNDAI_CANFD_H
