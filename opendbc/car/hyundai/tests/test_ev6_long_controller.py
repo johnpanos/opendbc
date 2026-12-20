@@ -4,6 +4,7 @@ from opendbc.car import DT_CTRL, structs
 from opendbc.car.hyundai.carcontroller import CarController
 from opendbc.car.hyundai.carstate import CarState
 from opendbc.car.hyundai.ev6_long_gate import OwnerGateAdapter
+from opendbc.car.hyundai.ev6_long_lead import WindRadarLead
 from opendbc.car.hyundai.ev6_startup import QUIET_NS
 from opendbc.car.hyundai.hyundaicanfd import hkg_can_fd_checksum
 from opendbc.car.hyundai.tests.test_ev6_long_profile import wind_cp
@@ -50,6 +51,7 @@ class WindControllerTest(unittest.TestCase):
     out.cruiseState.enabled = True
     out.cruiseState.available = True
     out.cruiseState.speed = 20.0
+    out.vCruiseCluster = 72.0  # the cluster set speed comes from here (kph), not cruiseState.speed under openpilot long
     out.vEgo = out.vEgoRaw = 20.0
     out.aEgo = 0.0
     self.cs.angle_steering_angle = 0.0
@@ -151,6 +153,34 @@ class TestWindFrames(WindControllerTest):
     self.assertEqual(decode("LFA", by_addr[0x12A].dat, "LKA_RcgSta"), 3)
     self.assertEqual(decode("SCC_CONTROL", by_addr[0x1A0].dat, "ACCMode"), 1)
     self.assertEqual(decode("SCC_CONTROL", by_addr[0x1A0].dat, "MainMode_ACC"), 1)
+
+  def test_cluster_set_speed_comes_from_v_cruise_cluster(self):
+    # route 00000083: cruiseState.speed is 0 under openpilot long, so the cluster showed no set speed
+    self.cs.out.cruiseState.speed = 0.0
+    (_, sends), = self._tick(gate=FakeGate())
+    by_addr = {m.address: m for m in sends}
+    self.assertEqual(decode("CCNC_0x161", by_addr[0x161].dat, "SETSPEED_SPEED"), 72)
+
+  def test_radar_lead_reaches_scc_and_cluster(self):
+    lead = WindRadarLead()
+    lead.set_radar(True, 42.0, -1.0)
+    self.cc.wind_lead = lead
+    (_, sends), = self._tick(gate=FakeGate())
+    by_addr = {m.address: m for m in sends}
+    self.assertAlmostEqual(decode("SCC_CONTROL", by_addr[0x1A0].dat, "ACC_ObjDist"), 42.0, delta=0.2)
+    self.assertEqual(decode("CCNC_0x162", by_addr[0x162].dat, "LEAD"), 1)
+    self.assertAlmostEqual(decode("CCNC_0x162", by_addr[0x162].dat, "LEAD_DISTANCE"), 42.0, delta=0.2)
+
+  def test_no_lead_without_a_radar_lead(self):
+    (_, sends), = self._tick(gate=FakeGate())
+    by_addr = {m.address: m for m in sends}
+    self.assertEqual(decode("CCNC_0x162", by_addr[0x162].dat, "LEAD"), 0)
+    lead = WindRadarLead()
+    lead.set_radar(False, 42.0, 0.0)  # stale or not radar-matched
+    self.cc.wind_lead = lead
+    (_, sends), = self._tick(gate=FakeGate(), frames=5)[-1:]
+    by_addr = {m.address: m for m in sends}
+    self.assertEqual(decode("CCNC_0x162", by_addr[0x162].dat, "LEAD"), 0)
 
   def test_gas_override_keeps_lateral_and_sets_acc_mode_two(self):
     gate = FakeGate()
