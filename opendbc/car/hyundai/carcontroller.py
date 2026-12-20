@@ -8,6 +8,7 @@ from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai import ev6_long_sender
 from opendbc.car.hyundai.ev6_hda2 import EV6HDA2AngleSteering
 from opendbc.car.hyundai.ev6_long_gate import may_emit, record_emitted
+from opendbc.car.hyundai.ev6_long_lead import ABSENT
 from opendbc.car.hyundai.ev6_long_lateral import WindLateral
 from opendbc.car.hyundai.ev6_long_policy import BlindspotWarningState, WindLongPolicy, update_blindspot_warning
 from opendbc.car.hyundai.ev6_long_profile import is_wind_long
@@ -74,6 +75,8 @@ class CarController(CarControllerBase):
     # while it is None (or its can_emit is not True) update() returns no frames at all.
     self.wind_long = is_wind_long(CP)
     self.long_gate = None
+    # radar lead for ACC_ObjDist and the cluster LEAD fields; host-attached (ev6_takeover), None = no lead
+    self.wind_lead = None
     self.wind_policy = WindLongPolicy() if self.wind_long else None
     self.wind_lateral = WindLateral(CP, self.CAN) if self.wind_long else None
     self.wind_override_frames = -1
@@ -168,6 +171,7 @@ class CarController(CarControllerBase):
     drive = out.gearShifter == GearShifter.drive
     reverse = out.gearShifter == GearShifter.reverse
     set_speed_in_units = hud_control.setSpeed * (CV.MS_TO_KPH if CS.is_metric else CV.MS_TO_MPH)
+    lead = self.wind_lead.current() if self.wind_lead is not None else ABSENT
 
     # The tester is in the handoff set, so it goes out every gated tick until the owner accepts that set; the takeover's
     # first emission can land at any frame phase. After handoff it returns to the 1 Hz cadence.
@@ -197,8 +201,8 @@ class CarController(CarControllerBase):
     self.wind_standstill = ev6_long_sender.ev6_standstill_flag(self.wind_standstill, out.vEgo, out.gearShifter == GearShifter.park)
     override = CC.enabled and CC.cruiseControl.override
     self.wind_override_frames = (self.wind_override_frames + 1 if self.wind_override_frames >= 0 else 0) if override else -1
-    cluster = ev6_long_sender.ev6_cluster_state(CS.camera_sign, self.wind_override_frames, CC.enabled, out.vEgo, None,
-                                                reverse, self.wind_standstill)
+    cluster = ev6_long_sender.ev6_cluster_state(CS.camera_sign, self.wind_override_frames, CC.enabled, out.vEgo,
+                                                lead.distance if lead.visible else None, reverse, self.wind_standstill)
     if self.frame % 5 == 0:
       left_escalated = CS.left_blindspot_from_radar and CC.leftBlinker and not CC.rightBlinker
       right_escalated = CS.right_blindspot_from_radar and CC.rightBlinker and not CC.leftBlinker
@@ -207,7 +211,7 @@ class CarController(CarControllerBase):
       counter = self.frame // 5
       can_sends.extend(ev6_long_sender.create_cluster(
         self.packer, ecan, counter, enabled=CC.enabled, main_cruise_enabled=out.cruiseState.available,
-        v_cruise_kph=out.cruiseState.speed * CV.MS_TO_KPH, is_metric=CS.is_metric,
+        v_cruise_kph=out.vCruiseCluster, is_metric=CS.is_metric,
         steering_available=CC.latActive or CC.enabled,
         steering_active=bool(lat_active and lateral.gain_last != 0.0 and not out.steeringPressed),
         distance_bars=hud_control.leadDistanceBars if CC.enabled else 0, ev6=cluster))
@@ -230,7 +234,8 @@ class CarController(CarControllerBase):
       can_sends.append(ev6_long_sender.create_scc_control(
         self.packer, ecan, enabled=CC.enabled, accel=cmd.accel, stop_request=cmd.stop_request,
         cruise_standstill=cmd.cruise_standstill, gas_override=CC.cruiseControl.override, set_speed=set_speed_in_units,
-        lead_visible=False, lead_distance=0.0, lead_rel_speed=0.0, v_ego=out.vEgo, jerk_lower=cmd.jerk_lower,
+        lead_visible=lead.visible, lead_distance=lead.distance, lead_rel_speed=lead.relative_speed, v_ego=out.vEgo,
+        jerk_lower=cmd.jerk_lower,
         jerk_upper=cmd.jerk_upper, stop_accel=cmd.stop_accel))
       self.accel_last = cmd.accel
 
