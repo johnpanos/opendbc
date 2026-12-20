@@ -123,7 +123,8 @@ class TestSccCommand(unittest.TestCase):
     cmd = policy.scc_command(enabled=True, override=False, stopping=True, speed=0.1, accel=-1.0,
                              control_state=LongCtrlState.stopping, actuator_accel=-2.0, standstill=False)
     self.assertTrue(cmd.stop_request)
-    self.assertAlmostEqual(cmd.stop_accel, -0.5)
+    self.assertIsNotNone(cmd.stop_accel)
+    self.assertAlmostEqual(cmd.stop_accel or 0.0, -0.5)
     self.assertEqual(cmd.accel, 0.0)
 
     cmd = policy.scc_command(enabled=True, override=False, stopping=True, speed=0.0, accel=-1.0,
@@ -137,10 +138,12 @@ class TestSccCommand(unittest.TestCase):
                        control_state=LongCtrlState.stopping, actuator_accel=-3.0, standstill=False)
     cmd = policy.scc_command(enabled=True, override=False, stopping=True, speed=0.1, accel=-1.0,
                              control_state=LongCtrlState.stopping, actuator_accel=-3.0, standstill=False)
-    self.assertAlmostEqual(cmd.stop_accel, -0.5)
+    self.assertIsNotNone(cmd.stop_accel)
+    self.assertAlmostEqual(cmd.stop_accel or 0.0, -0.5)
     cmd = policy.scc_command(enabled=True, override=False, stopping=True, speed=0.1, accel=-1.0,
                              control_state=LongCtrlState.stopping, actuator_accel=0.3, standstill=False)
-    self.assertAlmostEqual(cmd.stop_accel, 0.0)
+    self.assertIsNotNone(cmd.stop_accel)
+    self.assertAlmostEqual(cmd.stop_accel or 0.0, 0.0)
 
 
 class TestFullStopSequence(unittest.TestCase):
