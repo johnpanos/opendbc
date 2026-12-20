@@ -1,6 +1,6 @@
 import unittest
 
-from opendbc.car.hyundai.ev6_hda2 import EV6_HDA2_LONG_PARAM, EV6_HDA2_STOCK_PARAM
+from opendbc.car.hyundai.ev6_hda2 import EV6_HDA2_ADAS_FW, EV6_HDA2_LONG_PARAM, EV6_HDA2_STOCK_PARAM
 from opendbc.car.hyundai.ev6_long_profile import EV6_CLOSER_STOPPED_GAP_M, ev6_closer_stopped_gap_m, is_wind_long
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.values import CAR
@@ -8,11 +8,16 @@ from opendbc.car.hyundai.tests.test_ev6_hda2 import ev6_car_fw, ev6_fingerprint
 from opendbc.car.structs import CarParams
 
 SafetyModel = CarParams.SafetyModel
+Ecu = CarParams.Ecu
+
+
+def wind_car_fw():
+  return ev6_car_fw() + [CarParams.CarFw(ecu=Ecu.adas, address=0x730, subAddress=0, fwVersion=EV6_HDA2_ADAS_FW)]
 
 
 def wind_cp(alpha_long=True, is_release=False, car_fw=None, fingerprint=None):
   return CarInterface.get_params(CAR.KIA_EV6_2025, ev6_fingerprint() if fingerprint is None else fingerprint,
-                                 ev6_car_fw() if car_fw is None else car_fw, alpha_long, is_release, False)
+                                 wind_car_fw() if car_fw is None else car_fw, alpha_long, is_release, False)
 
 
 class TestWindLongProfile(unittest.TestCase):
@@ -69,6 +74,13 @@ class TestWindLongProfile(unittest.TestCase):
     self.assertFalse(cp.alphaLongitudinalAvailable)
     self.assertFalse(cp.openpilotLongitudinalControl)
     self.assertTrue(cp.dashcamOnly)
+
+  def test_missing_adas_firmware_never_gets_long(self):
+    fw = [f for f in wind_car_fw() if f.ecu != Ecu.adas]
+    cp = wind_cp(alpha_long=True, is_release=False, car_fw=fw)
+    self.assertFalse(cp.alphaLongitudinalAvailable)
+    self.assertFalse(cp.openpilotLongitudinalControl)
+    self.assertFalse(is_wind_long(cp))
 
   def test_init_never_silences_adas_ecu_for_wind_long(self):
     sent = []

@@ -1,7 +1,7 @@
 from opendbc.car import Bus, get_safety_config, structs, uds
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, HyundaiSafetyFlags, CANFD_ANGLE_MODEL_BITS
-from opendbc.car.hyundai.ev6_hda2 import ev6_hda2_detected, ev6_hda2_identity
+from opendbc.car.hyundai.ev6_hda2 import ev6_hda2_adas_fw, ev6_hda2_detected, ev6_hda2_identity
 from opendbc.car.hyundai.ev6_long_profile import apply_wind_long_tuning, is_wind_long
 from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR, MRR35_RADAR_START_ADDR
 from opendbc.car.interfaces import CarInterfaceBase
@@ -45,7 +45,8 @@ class CarInterface(CarInterfaceBase):
         ret.alphaLongitudinalAvailable = False
       if ret.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
         # EV6 HDA II (Wind) long: only on the identified 2025-26 camera/radar pair and never on release builds
-        ret.alphaLongitudinalAvailable = not is_release and ev6_hda2_identity(candidate, fingerprint, car_fw, CAN)
+        ret.alphaLongitudinalAvailable = (not is_release and ev6_hda2_identity(candidate, fingerprint, car_fw, CAN) and
+                                          ev6_hda2_adas_fw(car_fw))
 
       if 0x1ba in fingerprint[CAN.ECAN]:
         ret.flags |= HyundaiFlags.HAS_BSM.value

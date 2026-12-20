@@ -41,6 +41,15 @@ def ev6_hda2_identity(candidate, fingerprint, car_fw, CAN) -> bool:
               ((0x35, 32), (0xa0, 24), (0xea, 24), (0x175, 24), (0x1a0, 32), (0x1cf, 8))))
 
 
+# 2025-26 EV6 HDA II ADAS ECU (0x730) firmware: required, with the camera and radar, before Wind long is allowed
+EV6_HDA2_ADAS_FW = b"\xf1\x00CV1 FBL6 1.00 1.03 250923"
+
+
+def ev6_hda2_adas_fw(car_fw) -> bool:
+  return any(fw.ecu == Ecu.adas and fw.address == 0x730 and fw.subAddress == 0 and bytes(fw.fwVersion) == EV6_HDA2_ADAS_FW
+             for fw in car_fw)
+
+
 def ev6_hda2_detected(ret, candidate, fingerprint, car_fw, CAN) -> bool:
   """Exact identity check, run after the safety param is fully composed (EV gas bit included).
 
