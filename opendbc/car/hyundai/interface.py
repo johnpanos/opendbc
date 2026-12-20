@@ -45,7 +45,7 @@ class CarInterface(CarInterfaceBase):
         ret.alphaLongitudinalAvailable = False
       if ret.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
         # EV6 HDA II (Wind) long: only on the identified 2025-26 camera/radar pair and never on release builds
-        ret.alphaLongitudinalAvailable = (not is_release and ev6_hda2_identity(candidate, fingerprint, car_fw, CAN) and
+        ret.alphaLongitudinalAvailable = (not is_release and ev6_hda2_identity(candidate, fingerprint, car_fw, CAN, require_adas_scc=False) and
                                           ev6_hda2_adas_fw(car_fw))
 
       if 0x1ba in fingerprint[CAN.ECAN]:

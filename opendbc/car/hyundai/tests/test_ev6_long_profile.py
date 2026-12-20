@@ -69,9 +69,29 @@ class TestWindLongProfile(unittest.TestCase):
 
   def test_other_bus_topology_never_gets_long(self):
     fp = ev6_fingerprint()
-    fp[1].pop(0x1a0)  # SCC_CONTROL must come from the ADAS ECU as seen on the stock bus
+    fp[1].pop(0xea)  # MDPS must be on the ECAN as on the identified car
     cp = wind_cp(alpha_long=True, is_release=False, fingerprint=fp)
     self.assertFalse(cp.alphaLongitudinalAvailable)
+    self.assertFalse(cp.openpilotLongitudinalControl)
+    self.assertTrue(cp.dashcamOnly)
+
+  def test_adas_ecu_still_silent_keeps_long_available(self):
+    # 2026-12-20: a restart a few seconds after a Wind long drive fingerprinted with the ADAS ECU still silent (no 0x1A0).
+    # Long replaces 0x1A0, so it stays available and selected, and upstream does not delete AlphaLongitudinalEnabled.
+    fp = ev6_fingerprint()
+    fp[1].pop(0x1a0)
+    cp = wind_cp(alpha_long=True, is_release=False, fingerprint=fp)
+    self.assertTrue(cp.alphaLongitudinalAvailable)
+    self.assertTrue(cp.openpilotLongitudinalControl)
+    self.assertFalse(cp.dashcamOnly)
+    self.assertEqual(cp.safetyConfigs[0].safetyParam, EV6_HDA2_LONG_PARAM)
+
+  def test_adas_ecu_silent_stock_scc_is_dashcam(self):
+    # Stock SCC needs the ECU's own 0x1A0: without it there is nothing to steer alongside, so no output at all.
+    fp = ev6_fingerprint()
+    fp[1].pop(0x1a0)
+    cp = wind_cp(alpha_long=False, is_release=False, fingerprint=fp)
+    self.assertTrue(cp.alphaLongitudinalAvailable)
     self.assertFalse(cp.openpilotLongitudinalControl)
     self.assertTrue(cp.dashcamOnly)
 
