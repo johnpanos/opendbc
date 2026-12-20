@@ -290,6 +290,16 @@ class TestHyundaiEv6Hda2Long(hyundai_common.HyundaiLongitudinalBase, common.CarS
       self.assertFalse(self._tx(self._angle_cmd_msg(0, True, ADAS_ActvACILvl2Sta=level)))
     self.assertTrue(self._tx(self._angle_cmd_msg(0, True, ADAS_ACIAnglTqRedcGainVal=1.0)))  # gain 250 is the top
 
+  def test_both_safety_copies_agree_with_a_running_clock(self):
+    # 2026-12-20 on the car: reading the hardware timer in each copy (not the shared safety_ts) stored a different
+    # ownership timestamp in copy A and B, and the 1 Hz tick latched FAULT_SAFETY_REDUNDANCY for the whole drive.
+    self._start_ownership()
+    self.safety.set_timer(1_000_000)
+    self.safety.set_timer_step(1)
+    self.assertTrue(self._tx(self._angle_cmd_msg(0, True, increment_timer=False)))
+    self.safety.safety_tick()
+    self.assertFalse(self.safety.safety_redundancy_fault)
+
   def test_steer_cmd_needs_permission(self):
     # a stopped car refuses an active command, but the inactive frame still follows the measurement
     self._start_ownership()
