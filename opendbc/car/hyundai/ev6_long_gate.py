@@ -20,8 +20,8 @@ class LongStartupGate(Protocol):
 
 
 def may_emit(gate: LongStartupGate | None, now_ns: int, sources_current: bool) -> bool:
-  """No gate, a closed gate, or a gate that does not answer exactly True means no frames."""
-  return gate is not None and gate.can_emit(now_ns, sources_current) is True
+  """No gate, stale sources, a closed gate, or a gate that does not answer exactly True means no frames."""
+  return sources_current and gate is not None and gate.can_emit(now_ns, sources_current) is True
 
 
 def record_emitted(gate: LongStartupGate | None, frames: list[CanData], now_ns: int) -> None:

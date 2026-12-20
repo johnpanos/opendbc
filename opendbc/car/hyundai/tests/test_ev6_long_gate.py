@@ -34,10 +34,15 @@ class TestStartupGate(unittest.TestCase):
     self.assertFalse(may_emit(FakeGate(answer=1), 1_000, True))  # truthy but not True: fail closed
     self.assertFalse(may_emit(FakeGate(answer=None), 1_000, True))
 
+  def test_stale_sources_never_emit_even_with_open_gate(self):
+    gate = FakeGate(answer=True)
+    self.assertFalse(may_emit(gate, 5_000, False))
+    self.assertEqual(gate.can_emit_calls, [])
+
   def test_open_gate_passes_source_state(self):
     gate = FakeGate(answer=True)
-    self.assertTrue(may_emit(gate, 5_000, False))
-    self.assertEqual(gate.can_emit_calls, [(5_000, False)])
+    self.assertTrue(may_emit(gate, 5_000, True))
+    self.assertEqual(gate.can_emit_calls, [(5_000, True)])
 
   def test_record_emitted_only_with_gate(self):
     record_emitted(None, FRAMES, 1_000)  # no gate: nothing to note, no error
