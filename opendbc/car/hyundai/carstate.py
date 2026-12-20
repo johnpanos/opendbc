@@ -278,7 +278,9 @@ class CarState(CarStateBase):
       left_blinker_sig, right_blinker_sig = "LEFT_LAMP_ALT", "RIGHT_LAMP_ALT"
     ret.leftBlinker, ret.rightBlinker = self.update_blinker_from_lamp(50, cp.vl["BLINKERS"][left_blinker_sig],
                                                                       cp.vl["BLINKERS"][right_blinker_sig])
-    if self.CP.flags & HyundaiFlags.HAS_BSM:
+    # Wind long: 0x1BA is openpilot's own frame after takeover, so the stock value would freeze. Its blind-spot state
+    # comes from the corner radar below instead.
+    if self.CP.flags & HyundaiFlags.HAS_BSM and not is_wind_long(self.CP):
       ret.leftBlindspot = bool(cp.vl["ADAS_CMD_50_50ms"]["BCW_LtIndSta"])
       ret.rightBlindspot = bool(cp.vl["ADAS_CMD_50_50ms"]["BCW_RtIndSta"])
     if is_wind_long(self.CP):
@@ -364,7 +366,9 @@ class CarState(CarStateBase):
     if CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING:
       # angle steering inputs are state and safety inputs, so they also gate canValid/canTimeout
       msgs += [
-        ("SCC_CONTROL", 50),
+        # Wind long: openpilot is the SCC source after takeover (0x1A0 is silenced by the replacement), so 0x1A0 is
+        # receive-only there. Tracking it would drop canValid ~200 ms after OWNED and block every emission.
+        ("SCC_CONTROL", math.nan if is_wind_long(CP) else 50),
         ("ACCELERATOR", 100),
         ("TCS", 50),
         ("WHEEL_SPEEDS", 100),
