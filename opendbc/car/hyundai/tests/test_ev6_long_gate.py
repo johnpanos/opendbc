@@ -1,7 +1,7 @@
 import unittest
 
 from opendbc.car import CanData
-from opendbc.car.hyundai.ev6_long_gate import may_emit, record_emitted
+from opendbc.car.hyundai.ev6_long_gate import OwnerGateAdapter, may_emit, record_emitted
 
 
 class FakeGate:
@@ -57,6 +57,41 @@ class TestStartupGate(unittest.TestCase):
     gate = FakeGate(answer=False)
     self.assertFalse(may_emit(gate, 1_000, True))
     self.assertEqual(gate.noted, [])
+
+
+class FakeOwner:
+  """Same keyword-only can_emit as the committed startup owner."""
+  def __init__(self, answer=True):
+    self.answer = answer
+    self.calls = []
+    self.noted = []
+
+  def can_emit(self, now_ns, *, sources_current, native_ok):
+    self.calls.append((now_ns, sources_current, native_ok))
+    return self.answer and native_ok is True and sources_current is True
+
+  def note_emitted(self, frames, now_ns):
+    self.noted.append((list(frames), now_ns))
+
+
+class TestOwnerAdapter(unittest.TestCase):
+  def test_native_check_is_required(self):
+    owner = FakeOwner()
+    gate = OwnerGateAdapter(owner, native_ok=lambda: False)
+    self.assertFalse(may_emit(gate, 1_000, True))
+    self.assertEqual(owner.calls, [(1_000, True, False)])
+
+  def test_passes_through_when_native_and_sources_are_current(self):
+    owner = FakeOwner()
+    gate = OwnerGateAdapter(owner, native_ok=lambda: True)
+    self.assertTrue(may_emit(gate, 1_000, True))
+    record_emitted(gate, FRAMES, 1_000)
+    self.assertEqual(owner.calls, [(1_000, True, True)])
+    self.assertEqual(owner.noted[0][1], 1_000)
+
+  def test_owner_refusal_is_fail_closed(self):
+    gate = OwnerGateAdapter(FakeOwner(answer=False), native_ok=lambda: True)
+    self.assertFalse(may_emit(gate, 1_000, True))
 
 
 if __name__ == "__main__":
