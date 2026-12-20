@@ -1,0 +1,82 @@
+import unittest
+
+from opendbc.car.hyundai.ev6_hda2 import EV6_HDA2_LONG_PARAM, EV6_HDA2_STOCK_PARAM
+from opendbc.car.hyundai.ev6_long_profile import EV6_CLOSER_STOPPED_GAP_M, ev6_closer_stopped_gap_m, is_wind_long
+from opendbc.car.hyundai.interface import CarInterface
+from opendbc.car.hyundai.values import CAR
+from opendbc.car.hyundai.tests.test_ev6_hda2 import ev6_car_fw, ev6_fingerprint
+from opendbc.car.structs import CarParams
+
+SafetyModel = CarParams.SafetyModel
+
+
+def wind_cp(alpha_long=True, is_release=False, car_fw=None, fingerprint=None):
+  return CarInterface.get_params(CAR.KIA_EV6_2025, ev6_fingerprint() if fingerprint is None else fingerprint,
+                                 ev6_car_fw() if car_fw is None else car_fw, alpha_long, is_release, False)
+
+
+class TestWindLongProfile(unittest.TestCase):
+  def test_wind_long_selected_when_requested(self):
+    cp = wind_cp(alpha_long=True, is_release=False)
+    self.assertFalse(cp.dashcamOnly)
+    self.assertTrue(cp.alphaLongitudinalAvailable)
+    self.assertTrue(cp.openpilotLongitudinalControl)
+    self.assertFalse(cp.pcmCruise)
+    self.assertEqual(len(cp.safetyConfigs), 1)
+    self.assertEqual(cp.safetyConfigs[0].safetyModel, SafetyModel.hyundaiCanfd)
+    self.assertEqual(cp.safetyConfigs[0].safetyParam, EV6_HDA2_LONG_PARAM)
+    self.assertEqual(EV6_HDA2_LONG_PARAM, EV6_HDA2_STOCK_PARAM | 0x04)
+    self.assertTrue(is_wind_long(cp))
+
+  def test_wind_long_tuning_values(self):
+    cp = wind_cp(alpha_long=True, is_release=False)
+    self.assertTrue(cp.deprecated.startingState)
+    self.assertAlmostEqual(cp.deprecated.startAccel, 1.0)
+    self.assertAlmostEqual(cp.deprecated.vEgoStarting, 0.4)
+    self.assertAlmostEqual(cp.deprecated.vEgoStopping, 0.3)
+    self.assertAlmostEqual(cp.deprecated.stoppingDecelRate, 0.4)
+    self.assertAlmostEqual(cp.longitudinalActuatorDelay, 0.35)
+
+  def test_release_build_never_gets_wind_long(self):
+    cp = wind_cp(alpha_long=True, is_release=True)
+    self.assertFalse(cp.alphaLongitudinalAvailable)
+    self.assertFalse(cp.openpilotLongitudinalControl)
+    self.assertTrue(cp.pcmCruise)
+    self.assertEqual(cp.safetyConfigs[0].safetyParam, EV6_HDA2_STOCK_PARAM)
+    self.assertFalse(is_wind_long(cp))
+
+  def test_long_not_requested_keeps_stock_profile(self):
+    cp = wind_cp(alpha_long=False, is_release=False)
+    self.assertFalse(cp.dashcamOnly)
+    self.assertTrue(cp.alphaLongitudinalAvailable)
+    self.assertFalse(cp.openpilotLongitudinalControl)
+    self.assertTrue(cp.pcmCruise)
+    self.assertEqual(cp.safetyConfigs[0].safetyParam, EV6_HDA2_STOCK_PARAM)
+    self.assertAlmostEqual(cp.longitudinalActuatorDelay, 0.5)
+    self.assertFalse(is_wind_long(cp))
+
+  def test_missing_camera_fw_never_gets_long(self):
+    cp = wind_cp(alpha_long=True, is_release=False, car_fw=[])
+    self.assertTrue(cp.dashcamOnly)
+    self.assertFalse(cp.alphaLongitudinalAvailable)
+    self.assertFalse(cp.openpilotLongitudinalControl)
+    self.assertEqual(cp.safetyConfigs[0].safetyParam, 0)  # noOutput
+
+  def test_other_bus_topology_never_gets_long(self):
+    fp = ev6_fingerprint()
+    fp[1].pop(0x1a0)  # SCC_CONTROL must come from the ADAS ECU as seen on the stock bus
+    cp = wind_cp(alpha_long=True, is_release=False, fingerprint=fp)
+    self.assertFalse(cp.alphaLongitudinalAvailable)
+    self.assertFalse(cp.openpilotLongitudinalControl)
+    self.assertTrue(cp.dashcamOnly)
+
+  def test_closer_stopped_gap_only_for_wind_long(self):
+    self.assertEqual(ev6_closer_stopped_gap_m(wind_cp(alpha_long=True, is_release=False)), 1.5)
+    self.assertEqual(EV6_CLOSER_STOPPED_GAP_M, 1.5)
+    self.assertIsNone(ev6_closer_stopped_gap_m(wind_cp(alpha_long=False, is_release=False)))
+    self.assertIsNone(ev6_closer_stopped_gap_m(wind_cp(alpha_long=True, is_release=True)))
+    self.assertIsNone(ev6_closer_stopped_gap_m(wind_cp(alpha_long=True, is_release=False, car_fw=[])))
+
+
+if __name__ == "__main__":
+  unittest.main()
