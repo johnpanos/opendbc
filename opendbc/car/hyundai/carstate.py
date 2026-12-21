@@ -291,7 +291,13 @@ class CarState(CarStateBase):
     ret.cruiseState.available = cp.vl["TCS"]["ACCEnable"] == 0
     if self.CP.openpilotLongitudinalControl:
       # These are not used for engage/disengage since openpilot keeps track of state using the buttons
-      ret.cruiseState.enabled = cp.vl["TCS"]["ACC_REQ"] == 1
+      if is_wind_long(self.CP):
+        # Wind long: TCS.ACC_REQ is the car echoing openpilot's own SCC, not a separate cruise state. selfdrived
+        # raises cruiseMismatch whenever cruiseState.enabled is set on a non-PCM car, so the echo would flag the
+        # whole engagement. openpilot owns engagement here, so report False.
+        ret.cruiseState.enabled = False
+      else:
+        ret.cruiseState.enabled = cp.vl["TCS"]["ACC_REQ"] == 1
       ret.cruiseState.standstill = False
     else:
       cp_cruise_info = cp_cam if self.CP.flags & HyundaiFlags.CANFD_CAMERA_SCC else cp

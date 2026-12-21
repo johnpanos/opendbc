@@ -75,7 +75,7 @@ class TestWindLongCanValid(unittest.TestCase):
 
 class TestWindLongCruiseSource(unittest.TestCase):
   def test_cruise_enabled_comes_from_tcs_not_scc(self):
-    # Wind long takes its engagement from TCS.ACC_REQ; a stale SCC_CONTROL that says engaged must not count
+    # Wind long never reports TCS.ACC_REQ as cruise engagement (it echoes our SCC); a stale SCC_CONTROL must not count
     cp = wind_cp()
     names = {n for n, _ in REQUIRED} - {"TCS"}
     cs = CarState(cp)
@@ -86,6 +86,16 @@ class TestWindLongCruiseSource(unittest.TestCase):
       parsers[Bus.pt].update([pt_frames(cp, names, t, [("TCS", {"ACC_REQ": 0}), ("SCC_CONTROL", {"ACCMode": 1})])])
       out = cs.update(parsers)
     self.assertFalse(out.cruiseState.enabled)
+
+
+class TestWindLongCruiseEcho(unittest.TestCase):
+  def test_acc_req_echo_does_not_report_cruise_enabled(self):
+    # cruiseMismatch regression (route 0000008b--96028acc4d): TCS.ACC_REQ = 1 while openpilot is engaged must not count
+    cp = wind_cp()
+    names = {n for n, _ in REQUIRED} - {"TCS"}
+    out, _ = run(cp, 20, names=names, extra=[("TCS", {"ACC_REQ": 1, "ACCEnable": 0})])
+    self.assertFalse(out.cruiseState.enabled)
+    self.assertTrue(out.cruiseState.available)  # availability still follows ACCEnable
 
 
 class TestWindLongBlindSpot(unittest.TestCase):
