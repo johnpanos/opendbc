@@ -21,6 +21,13 @@ WIND_BSM_LEFT_MASK = 0x10
 WIND_BSM_RIGHT_MASK = 0x08
 WIND_BSM_MAX_AGE_NS = 200_000_000
 WIND_SIGN_MAX_AGE_NS = 1_000_000_000
+WIND_SIGN_MAX_VALUE = 0xFC
+
+# EV6 Wind long steering-wheel media frame (0x448, bus 1): eight 2-bit slots, 1 = pressed. The star (custom) button's
+# slot is NOT confirmed. The logs never show a press on 30/32/36 (the slots left free by seek 26/28, mute 24 and volume
+# 34/38). WIND_STAR_SLOT is the best candidate; the user must confirm it with the parked test in test_ev6_long_carstate.py.
+WIND_STAR_SLOT = "MEDIA_SLOT_30"
+WIND_STAR_BUTTON = ButtonType.altButton2  # no Hyundai port uses it; selfdrived publishes bookmarkButton on this type only
 
 # Cancel button can sometimes be ACC pause/resume button, main button can also enable on some cars
 ENABLE_BUTTONS = (Buttons.RES_ACCEL, Buttons.SET_DECEL, Buttons.CANCEL)
@@ -48,6 +55,7 @@ class CarState(CarStateBase):
     self.camera_sign = None
     self.left_blindspot_from_radar = False
     self.right_blindspot_from_radar = False
+    self.star_slot = 0
 
     self.gear_msg_canfd = "ACCELERATOR" if CP.flags & HyundaiFlags.EV else \
                           "GEAR_ALT" if CP.flags & HyundaiFlags.CANFD_ALT_GEARS else \
@@ -330,9 +338,15 @@ class CarState(CarStateBase):
         self.angle_lkas_status = copy.copy(cp_cam.vl["LKAS_ALT" if self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT
                                                      else "LKAS"])
 
+    star_events = []
+    if is_wind_long(self.CP):
+      prev_star = self.star_slot
+      self.star_slot = int(cp.vl["STEERING_WHEEL_MEDIA_BUTTONS"][WIND_STAR_SLOT])
+      star_events = create_button_events(self.star_slot, prev_star, {1: WIND_STAR_BUTTON})
     ret.buttonEvents = [*create_button_events(self.cruise_buttons[-1], prev_cruise_buttons, BUTTONS_DICT),
                         *create_button_events(self.main_buttons[-1], prev_main_buttons, {1: ButtonType.mainCruise}),
-                        *create_button_events(self.lda_button, prev_lda_button, {1: ButtonType.lkas})]
+                        *create_button_events(self.lda_button, prev_lda_button, {1: ButtonType.lkas}),
+                        *star_events]
 
     ret.blockPcmEnable = not self.recent_button_interaction()
 
@@ -350,6 +364,12 @@ class CarState(CarStateBase):
       sign = cp.vl["FR_CMR_02_100ms"]
       self.camera_sign = (int(sign["ISLW_SpdCluMainDis"]), int(sign["ISLW_SysSta"]), int(sign["ISLA_SpdWrn"]),
                           int(sign["ISLA_AddtnlSign"]), int(sign["ISLA_OptUsmSta"]))
+
+    # Posted speed limit from the camera, in the cluster's mph (US EV6; the logged values are US limits). 0 means no
+    # valid, fresh limit. The 0x01-0xFC range is the cluster's valid speed range in the DBC.
+    ret.cruiseState.speedLimit = 0.
+    if self.camera_sign is not None and 0 < self.camera_sign[0] <= WIND_SIGN_MAX_VALUE:
+      ret.cruiseState.speedLimit = self.camera_sign[0] * CV.MPH_TO_MS
 
     corner_ts = cp.ts_nanos["BLINDSPOTS_FRONT_CORNER_2"]["CHECKSUM"]
     self.left_blindspot_from_radar = self.right_blindspot_from_radar = False
@@ -386,7 +406,8 @@ class CarState(CarStateBase):
       cam_msgs += [("LKAS_ALT" if CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG_ALT else "LKAS", math.nan)]
     if is_wind_long(CP):
       # receive-only inputs for the Wind long frames: never gate CAN validity
-      msgs += [("IMU_01_10ms", math.nan), ("FR_CMR_02_100ms", math.nan), ("BLINDSPOTS_FRONT_CORNER_2", math.nan)]
+      msgs += [("IMU_01_10ms", math.nan), ("FR_CMR_02_100ms", math.nan), ("BLINDSPOTS_FRONT_CORNER_2", math.nan),
+               ("STEERING_WHEEL_MEDIA_BUTTONS", math.nan)]
     return {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], msgs, CanBus(CP).ECAN),
       Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], cam_msgs, CanBus(CP).CAM),

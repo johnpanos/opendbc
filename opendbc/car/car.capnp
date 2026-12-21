@@ -244,6 +244,7 @@ struct CarState {
     available @2 :Bool;
     standstill @4 :Bool;
     nonAdaptive @5 :Bool;
+    speedLimit @7 :Float32;  # posted speed limit from the car's camera in m/s, 0 when none or stale
 
     deprecated :group {
       speedOffset @3 :Float32;
