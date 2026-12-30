@@ -1,7 +1,7 @@
 """EV6 HDA II (Wind) long lateral: openpilot's model angle goes to the LFA_ALT (0xCB) angle request.
 
 Like Tesla and the stock-SCC profile, the model angle is not low-pass filtered above 10 mph, and the EV6 vehicle model
-sets the envelope (the panda checks the same geometry). Limits: 175 deg target, 2.2 deg/frame rate. The gas keeps lateral
+sets the envelope (the panda checks the same geometry). Limits: 175 deg target, 5 deg/frame rate. The gas keeps lateral
 control, the brake, standstill, gear and faults still withdraw it.
 
 Tracking (route 00000083, 2026-12-20): at the stock 0.85 torque-reduction gain the MDPS settles at ~88% of the 0xCB
@@ -9,7 +9,9 @@ angle at freeway speed (StarPilot measured the same, 88.6%), so long curves ran 
 rises to 0.95, and from ~15 m/s the command is boosted by a few percent (at most 2 deg), both by speed. Below 10 mph
 the command is lightly smoothed, because the unfiltered model angle felt jerky in slow traffic.
 
-Command rate: the MDPS drops the request for a moment after the 0xCB angle moves too fast. On 2026-12-20..23 it did so
+Three experiments change this, all off by default (see ev6_experiments.py).
+
+Command cap: the MDPS drops the request for a moment after the 0xCB angle moves too fast. On 2026-12-20..23 it did so
 three times at 11-12 mph, each after 280-350 deg/s for ~0.12 s. Other forks report a 2.33 deg per frame step check and
 stay at 2.2. The model angle is new only every 5th frame, so it is also spread over those frames instead of being sent as
 one step.
@@ -22,6 +24,7 @@ from opendbc.car import DT_CTRL, structs
 from opendbc.car.common.filter_simple import FirstOrderFilter
 from opendbc.car.hyundai.angle_steering_reference import AngleSteeringReference
 from opendbc.car.hyundai.angle_tx_recovery import AngleTxRecovery
+from opendbc.car.hyundai.ev6_experiments import SteeringExperiments
 from opendbc.car.hyundai.ev6_hda2 import angle_torque_reduction_gain
 from opendbc.car.hyundai.values import CarControllerParams
 from opendbc.car.lateral import apply_steer_angle_limits_vm, get_max_angle_delta_vm, get_max_angle_vm
@@ -30,7 +33,7 @@ from opendbc.car.vehicle_model import VehicleModel
 GearShifter = structs.CarState.GearShifter
 
 WIND_TARGET_ANGLE_MAX = 175.0  # deg, the model target bound for Wind long
-WIND_MAX_ANGLE_RATE = 2.2  # deg/frame (220 deg/s), below the reported 2.33 deg/frame step check of the MDPS
+CAPPED_ANGLE_RATE = 2.2  # deg/frame (220 deg/s), command cap experiment: below the reported 2.33 deg/frame step check of the MDPS
 
 # The mean of the last 5 frames of a target that is held for 5 frames is a straight line from one model output to the
 # next. It is 20 ms late, so it fades out between 25 and 34 mph, where the steps are small and the timing matters more.
@@ -42,6 +45,10 @@ BOOST_BP, BOOST_V = [8.0, 15.0, 25.0], [1.0, 1.05, 1.08]
 BOOST_MAX_DEG = 2.0
 # speed (m/s) -> torque-reduction gain ceiling at speed (the stock profile uses 0.85 everywhere above 1.5 m/s)
 GAIN_CEILING_BP, GAIN_CEILING_V = [20.0, 25.0], [0.85, 0.95]
+# Strong steering experiment: aims for ~98% of the desired curvature. The schedule above left the car at 91-95%, worst at
+# 16-25 m/s. Never driven, and most deep line crossings on the schedule above were already on the inside of the curve.
+STRONG_BOOST_BP, STRONG_BOOST_V = [4.5, 10.0, 16.0, 25.0], [1.06, 1.06, 1.07, 1.11]
+STRONG_GAIN_CEILING_BP, STRONG_GAIN_CEILING_V = [12.0, 18.0], [0.85, 0.95]
 # speed (m/s) -> low-pass time constant (s); 10 mph = 4.47 m/s
 SMOOTH_BP, SMOOTH_V = [2.0, 4.47], [0.2, 0.0]
 # The column torque sensor shakes at 5-7 Hz while the MDPS turns the wheel. Each peak lowers the steering strength, which
@@ -51,9 +58,15 @@ TORQUE_FILTER_RC = 0.05  # s
 TORQUE_FILTER_BP, TORQUE_FILTER_V = [16.1, 20.1], [1.0, 0.0]
 
 
-def boosted_angle(desired: float, v_ego: float) -> float:
-  extra = desired * (float(np.interp(v_ego, BOOST_BP, BOOST_V)) - 1.0)
+def boosted_angle(desired: float, v_ego: float, strong: bool = False) -> float:
+  bp, v = (STRONG_BOOST_BP, STRONG_BOOST_V) if strong else (BOOST_BP, BOOST_V)
+  extra = desired * (float(np.interp(v_ego, bp, v)) - 1.0)
   return desired + float(np.clip(extra, -BOOST_MAX_DEG, BOOST_MAX_DEG))
+
+
+def gain_ceiling(v_ego: float, strong: bool = False) -> float:
+  bp, v = (STRONG_GAIN_CEILING_BP, STRONG_GAIN_CEILING_V) if strong else (GAIN_CEILING_BP, GAIN_CEILING_V)
+  return float(np.interp(v_ego, bp, v))
 
 
 def lateral_request_allowed(control, state, angle_fault) -> bool:
@@ -80,6 +93,7 @@ class ModelRamp:
 
 class WindLateral:
   def __init__(self, CP, CAN):
+    self.experiments = SteeringExperiments()  # set once by openpilot when a drive starts
     self.VM = VehicleModel(CP)
     self.params = CarControllerParams(CP)
     self.reference = AngleSteeringReference()
@@ -110,10 +124,11 @@ class WindLateral:
 
     desired = float(np.clip(CC.actuators.steeringAngleDeg, -WIND_TARGET_ANGLE_MAX, WIND_TARGET_ANGLE_MAX))
     desired = self._correct_reference(desired, active, CS, CC, bound, rejected, now_nanos)
-    desired = boosted_angle(desired, out.vEgoRaw) if active else desired
-    # the ramp, then light smoothing below 10 mph; both start from where the wheel is whenever the request (re)starts
+    desired = boosted_angle(desired, out.vEgoRaw, self.experiments.strong_steering) if active else desired
+    # the ramp (command cap only), then light smoothing below 10 mph; both start from where the wheel is whenever the request (re)starts
     if active and not rejected:
-      desired = self.ramp.update(desired, out.vEgoRaw)
+      if self.experiments.command_cap:
+        desired = self.ramp.update(desired, out.vEgoRaw)
       self.smooth.update_alpha(float(np.interp(out.vEgoRaw, SMOOTH_BP, SMOOTH_V)))
       desired = self.smooth.update(desired)
     else:
@@ -123,19 +138,20 @@ class WindLateral:
     angle = apply_steer_angle_limits_vm(angle or desired, self.apply_angle_last, out.vEgoRaw, measured, active,
                                         self.params, self.VM)
     if active:
-      delta = min(get_max_angle_delta_vm(safety_speed, self.VM, self.params), WIND_MAX_ANGLE_RATE)
+      max_rate = CAPPED_ANGLE_RATE if self.experiments.command_cap else self.params.ANGLE_LIMITS.MAX_ANGLE_RATE
+      delta = min(get_max_angle_delta_vm(safety_speed, self.VM, self.params), max_rate)
       angle = float(np.clip(angle, self.apply_angle_last - delta, self.apply_angle_last + delta))
     self.apply_angle_last = apply_steer_angle_limits_vm(angle, self.apply_angle_last, safety_speed, measured, active,
                                                         self.params, self.VM)
     self.gain_last = angle_torque_reduction_gain(self._driver_torque(out, active), out.vEgoRaw, active, self.gain_last,
-                                                 high_speed_ceiling=float(np.interp(out.vEgoRaw, GAIN_CEILING_BP, GAIN_CEILING_V)))
+                                                 high_speed_ceiling=gain_ceiling(out.vEgoRaw, self.experiments.strong_steering))
     return active
 
   def _driver_torque(self, out, active) -> float:
-    """Driver torque for the strength: raw when the driver is really on the wheel, lightly filtered otherwise."""
+    """Driver torque for the strength. With the torque filter: raw when the driver is on the wheel, else lightly filtered."""
     raw = out.steeringTorque
     filtered = self.torque_filter.update(raw)
-    if not active or out.steeringPressed or abs(raw) >= self.params.STEER_THRESHOLD:
+    if not self.experiments.torque_filter or not active or out.steeringPressed or abs(raw) >= self.params.STEER_THRESHOLD:
       return raw
     return raw + float(np.interp(out.vEgoRaw, TORQUE_FILTER_BP, TORQUE_FILTER_V)) * (filtered - raw)
 

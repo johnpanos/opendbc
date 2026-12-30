@@ -1,17 +1,13 @@
-import math
 import unittest
 from types import SimpleNamespace
-
-import numpy as np
 
 from opendbc.car import structs
 from opendbc.car.hyundai.angle_tx_recovery import AngleTxRecovery
 from opendbc.car.hyundai.ev6_hda2 import angle_torque_reduction_gain
-from opendbc.car.hyundai.ev6_long_lateral import (BOOST_MAX_DEG, RAMP_FRAMES, WIND_MAX_ANGLE_RATE, WIND_TARGET_ANGLE_MAX,
-                                                   ModelRamp, WindLateral, boosted_angle, lateral_request_allowed)
+from opendbc.car.hyundai.ev6_long_lateral import (BOOST_MAX_DEG, WIND_TARGET_ANGLE_MAX, WindLateral, boosted_angle,
+                                                   lateral_request_allowed)
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.tests.test_ev6_long_profile import wind_cp
-from opendbc.car.hyundai.ev6_long_lateral import GAIN_CEILING_BP, GAIN_CEILING_V
 
 GearShifter = structs.CarState.GearShifter
 NS = 1_000_000_000
@@ -68,16 +64,16 @@ class TestLateralRequest(unittest.TestCase):
 class TestWindLateralCommand(unittest.TestCase):
   def test_model_angle_is_not_filtered_above_10_mph(self):
     lat = wind_lateral()
-    # 5 m/s: no smoothing and no boost yet, so a model step is complete when the next model output is due
-    for frame in range(1, RAMP_FRAMES + 1):
-      self.assertTrue(lat.update(make_cc(angle_deg=3.0), make_cs(v_ego=5.0), frame * 10_000_000, frame=frame))
-      self.assertAlmostEqual(lat.apply_angle_last, 3.0 * frame / RAMP_FRAMES, places=3)
+    # 5 m/s: no smoothing and no boost yet, and the EV6 vehicle model allows more than 3 deg in one frame
+    active = lat.update(make_cc(angle_deg=3.0), make_cs(v_ego=5.0), 0, frame=1)
+    self.assertTrue(active)
+    self.assertAlmostEqual(lat.apply_angle_last, 3.0, places=3)
 
   def test_command_is_smoothed_below_10_mph(self):
     lat = wind_lateral()
     # 3 m/s: a 0.2 s first-order filter, starting from the measured wheel angle (0)
     lat.update(make_cc(angle_deg=3.0), make_cs(v_ego=2.0), 0, frame=1)
-    self.assertAlmostEqual(lat.apply_angle_last, 3.0 / RAMP_FRAMES * 0.01 / 0.21, places=3)
+    self.assertAlmostEqual(lat.apply_angle_last, 3.0 * 0.01 / 0.21, places=3)
     for frame in range(2, 100):
       lat.update(make_cc(angle_deg=3.0), make_cs(v_ego=2.0), frame * 10_000_000, frame=frame)
     self.assertAlmostEqual(lat.apply_angle_last, 3.0, delta=0.05)  # settles on the model angle within ~1 s
@@ -117,46 +113,10 @@ class TestWindLateralCommand(unittest.TestCase):
   def test_stock_profile_gain_unchanged(self):
     self.assertAlmostEqual(angle_torque_reduction_gain(0.0, 30.0, True, 0.85), 0.848, places=3)
 
-  def test_command_rate_stays_below_the_mdps_step_check(self):
-    self.assertLess(WIND_MAX_ANGLE_RATE, 2.33)
-    for v_ego in (3.0, 5.0, 6.0, 7.0, 9.0):  # the vehicle model alone allows up to 5 deg/frame and more here
-      for sign in (1, -1):
-        lat = wind_lateral()
-        last, steps = 0.0, []
-        for frame in range(1, 60):
-          angle = sign * (100.0 if frame < 30 else -100.0)
-          lat.update(make_cc(angle_deg=angle), make_cs(v_ego=v_ego, angle=last), frame * 10_000_000, frame=frame)
-          steps.append(abs(round(lat.apply_angle_last, 1) - round(last, 1)))  # as sent, in 0.1 deg
-          last = lat.apply_angle_last
-        self.assertLess(max(steps), 2.33)
-        if v_ego == 5.0:
-          self.assertAlmostEqual(max(steps), WIND_MAX_ANGLE_RATE, places=3)  # the cap is what binds
-
-  def test_model_steps_become_a_straight_line(self):
+  def test_rate_limited_to_five_degrees_per_frame(self):
     lat = wind_lateral()
-    sent = []
-    for frame in range(1, 101):
-      model = 5.0 * ((frame - 1) // 5)  # 5 deg per 20 Hz model output: 100 deg/s
-      lat.update(make_cc(angle_deg=model), make_cs(v_ego=5.0), frame * 10_000_000, frame=frame)
-      sent.append(lat.apply_angle_last)
-    for a, b in zip(sent[10:], sent[11:], strict=False):
-      self.assertAlmostEqual(b - a, 1.0, places=3)
-
-  def test_ramp_fades_out_by_34_mph(self):
-    ramp = ModelRamp()
-    self.assertAlmostEqual(ramp.update(5.0, 5.0), 1.0)
-    ramp.reset(0.0)
-    self.assertAlmostEqual(ramp.update(5.0, 13.0), 3.0)
-    ramp.reset(0.0)
-    self.assertEqual(ramp.update(5.0, 15.0), 5.0)  # the model angle itself
-
-  def test_ramp_restarts_from_the_measured_angle(self):
-    lat = wind_lateral()
-    for frame in range(1, 10):
-      lat.update(make_cc(angle_deg=-40.0), make_cs(v_ego=5.0, angle=-40.0), frame * 10_000_000, frame=frame)
-    lat.update(make_cc(lat=False), make_cs(v_ego=5.0, angle=30.0), 100_000_000, frame=10)
-    lat.update(make_cc(angle_deg=30.0), make_cs(v_ego=5.0, angle=30.0), 110_000_000, frame=11)
-    self.assertAlmostEqual(lat.apply_angle_last, 30.0, places=3)  # nothing left of the earlier turn
+    lat.update(make_cc(angle_deg=100.0), make_cs(v_ego=3.0), 0, frame=1)
+    self.assertAlmostEqual(lat.apply_angle_last, 5.0, places=3)  # 5 deg/frame cap binds below ~9.5 deg/frame of the VM
 
   def test_vehicle_model_rate_binds_at_speed(self):
     lat = wind_lateral()
@@ -169,49 +129,6 @@ class TestWindLateralCommand(unittest.TestCase):
     for frame in range(60):
       lat.update(make_cc(angle_deg=500.0), make_cs(v_ego=20.0, angle=0.0), frame * 10_000_000, frame=frame)
     self.assertLessEqual(lat.apply_angle_last, WIND_TARGET_ANGLE_MAX + 1e-6)
-
-  def _strengths(self, torque, v_ego, frames=300):
-    """Strength per frame after 4 s of quiet driving; torque(i) is the sensor reading on frame i."""
-    lat = wind_lateral()
-    out, over = [], 0
-    for i in range(-400, frames):
-      raw = torque(i) if i >= 0 else 0.0
-      over = min(max(over + (1 if abs(raw) > 250 else -1), 0), 11)  # CarState.update_steering_pressed
-      cs = make_cs(v_ego=v_ego, torque=raw)
-      cs.out.steeringPressed = over > 5
-      lat.update(make_cc(angle_deg=0.0), cs, (i + 401) * 10_000_000, frame=i + 401)
-      if i >= 0:
-        out.append(lat.gain_last)
-    return out
-
-  @staticmethod
-  def _unfiltered(torque, v_ego, frames=300):
-    ceiling = float(np.interp(v_ego, GAIN_CEILING_BP, GAIN_CEILING_V))
-    out, gain = [], round(ceiling / 0.004 - 0.5) * 0.004
-    for i in range(frames):
-      gain = angle_torque_reduction_gain(torque(i), v_ego, True, gain, high_speed_ceiling=ceiling)
-      out.append(gain)
-    return out
-
-  def test_sensor_shake_keeps_the_strength(self):
-    def shake(i):
-      return 160.0 * math.sin(2 * math.pi * 6 * i / 100)
-    self.assertLess(min(self._unfiltered(shake, 12.0)), 0.80)
-    self.assertGreater(min(self._strengths(shake, 12.0)), 0.84)
-
-  def test_light_steady_push_still_lowers_the_strength(self):
-    new, old = self._strengths(lambda i: 200.0, 12.0), self._unfiltered(lambda i: 200.0, 12.0)
-    self.assertAlmostEqual(new[-1], old[-1], places=3)
-    reach = [next(i for i, g in enumerate(x) if g < 0.61) for x in (new, old)]
-    self.assertLessEqual(reach[0] - reach[1], 6)  # at most 60 ms later
-
-  def test_hard_push_is_not_delayed(self):
-    self.assertEqual(self._strengths(lambda i: 500.0, 12.0), self._unfiltered(lambda i: 500.0, 12.0))
-
-  def test_no_torque_filter_from_45_mph(self):
-    def push(i):
-      return 150.0 + 80.0 * math.sin(2 * math.pi * 6 * i / 100)
-    self.assertEqual(self._strengths(push, 20.2), self._unfiltered(push, 20.2))
 
   def test_brake_inactive_and_neutral_angle(self):
     lat = wind_lateral()
