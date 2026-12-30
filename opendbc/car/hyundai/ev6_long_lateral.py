@@ -24,13 +24,11 @@ GearShifter = structs.CarState.GearShifter
 
 WIND_TARGET_ANGLE_MAX = 175.0  # deg, the model target bound for Wind long
 
-# speed (m/s) -> command boost; makes up the MDPS shortfall in steady curves. Tuned on route 0000008b against the IMU
-# (deviceMotion yaw rate / desired curvature, steady curves): the first schedule left the car at 91-95% of the desired
-# curvature, worst at 16-25 m/s; this one targets ~98%, just short of turning in more than asked.
-BOOST_BP, BOOST_V = [4.5, 10.0, 16.0, 25.0], [1.06, 1.06, 1.07, 1.11]
+# speed (m/s) -> command boost; makes up part of the MDPS shortfall in steady curves
+BOOST_BP, BOOST_V = [8.0, 15.0, 25.0], [1.0, 1.05, 1.08]
 BOOST_MAX_DEG = 2.0
 # speed (m/s) -> torque-reduction gain ceiling at speed (the stock profile uses 0.85 everywhere above 1.5 m/s)
-GAIN_CEILING_BP, GAIN_CEILING_V = [12.0, 18.0], [0.85, 0.95]
+GAIN_CEILING_BP, GAIN_CEILING_V = [20.0, 25.0], [0.85, 0.95]
 # speed (m/s) -> low-pass time constant (s); 10 mph = 4.47 m/s
 SMOOTH_BP, SMOOTH_V = [2.0, 4.47], [0.2, 0.0]
 

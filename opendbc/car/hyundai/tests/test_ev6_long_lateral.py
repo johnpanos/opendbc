@@ -64,31 +64,30 @@ class TestLateralRequest(unittest.TestCase):
 class TestWindLateralCommand(unittest.TestCase):
   def test_model_angle_is_not_filtered_above_10_mph(self):
     lat = wind_lateral()
-    # 5 m/s: no smoothing, and the EV6 vehicle model allows more than the boosted 3 deg in one frame
+    # 5 m/s: no smoothing and no boost yet, and the EV6 vehicle model allows more than 3 deg in one frame
     active = lat.update(make_cc(angle_deg=3.0), make_cs(v_ego=5.0), 0, frame=1)
     self.assertTrue(active)
-    self.assertAlmostEqual(lat.apply_angle_last, 3.0 * 1.06, places=3)
+    self.assertAlmostEqual(lat.apply_angle_last, 3.0, places=3)
 
   def test_command_is_smoothed_below_10_mph(self):
     lat = wind_lateral()
     # 3 m/s: a 0.2 s first-order filter, starting from the measured wheel angle (0)
     lat.update(make_cc(angle_deg=3.0), make_cs(v_ego=2.0), 0, frame=1)
-    self.assertAlmostEqual(lat.apply_angle_last, 3.0 * 1.06 * 0.01 / 0.21, places=3)
+    self.assertAlmostEqual(lat.apply_angle_last, 3.0 * 0.01 / 0.21, places=3)
     for frame in range(2, 100):
       lat.update(make_cc(angle_deg=3.0), make_cs(v_ego=2.0), frame * 10_000_000, frame=frame)
-    self.assertAlmostEqual(lat.apply_angle_last, 3.0 * 1.06, delta=0.05)  # settles on the boosted model angle within ~1 s
+    self.assertAlmostEqual(lat.apply_angle_last, 3.0, delta=0.05)  # settles on the model angle within ~1 s
 
   def test_smoothing_restarts_from_the_measured_angle(self):
     lat = wind_lateral()
     lat.update(make_cc(lat=False, angle_deg=0.0), make_cs(v_ego=2.0, angle=10.0), 0, frame=1)
-    lat.update(make_cc(angle_deg=10.0 / 1.06), make_cs(v_ego=2.0, angle=10.0), 10_000_000, frame=2)  # boosted target 10 deg
+    lat.update(make_cc(angle_deg=10.0), make_cs(v_ego=2.0, angle=10.0), 10_000_000, frame=2)
     self.assertAlmostEqual(lat.apply_angle_last, 10.0, places=3)  # no jump toward zero on (re)activation
 
   def test_boost_by_speed(self):
-    self.assertEqual(boosted_angle(4.0, 3.0), 4.24)  # held at the first point below 4.5 m/s
-    self.assertAlmostEqual(boosted_angle(4.0, 10.0), 4.24)
-    self.assertAlmostEqual(boosted_angle(4.0, 16.0), 4.28)
-    self.assertAlmostEqual(boosted_angle(-4.0, 30.0), -4.44)
+    self.assertEqual(boosted_angle(4.0, 5.0), 4.0)  # none below 8 m/s
+    self.assertAlmostEqual(boosted_angle(4.0, 15.0), 4.2)
+    self.assertAlmostEqual(boosted_angle(-4.0, 30.0), -4.32)
     self.assertAlmostEqual(boosted_angle(50.0, 30.0), 50.0 + BOOST_MAX_DEG)  # capped
     self.assertAlmostEqual(boosted_angle(-50.0, 30.0), -50.0 - BOOST_MAX_DEG)
 
@@ -96,7 +95,7 @@ class TestWindLateralCommand(unittest.TestCase):
     lat = wind_lateral()
     for frame in range(1, 300):
       lat.update(make_cc(angle_deg=4.0), make_cs(v_ego=30.0, angle=lat.apply_angle_last), frame * 10_000_000, frame=frame)
-    self.assertAlmostEqual(lat.apply_angle_last, 4.44, places=2)
+    self.assertAlmostEqual(lat.apply_angle_last, 4.32, places=2)
 
   def test_gain_ceiling_rises_at_freeway_speed(self):
     lat = wind_lateral()
@@ -105,8 +104,8 @@ class TestWindLateralCommand(unittest.TestCase):
     self.assertAlmostEqual(lat.gain_last, 0.948, places=3)  # 0.95 quantized down to 0.004 steps; panda allows up to 1.0
     lat2 = wind_lateral()
     for frame in range(1, 400):
-      lat2.update(make_cc(angle_deg=0.0), make_cs(v_ego=10.0), frame * 10_000_000, frame=frame)
-    self.assertAlmostEqual(lat2.gain_last, 0.848, places=3)  # city: the stock ceiling
+      lat2.update(make_cc(angle_deg=0.0), make_cs(v_ego=15.0), frame * 10_000_000, frame=frame)
+    self.assertAlmostEqual(lat2.gain_last, 0.848, places=3)
 
   def test_driver_torque_still_lowers_the_freeway_gain(self):
     self.assertLess(angle_torque_reduction_gain(400.0, 30.0, True, 0.95, high_speed_ceiling=0.95), 0.95)
@@ -160,8 +159,7 @@ class TestWindLateralCommand(unittest.TestCase):
     lat = wind_lateral()
     lat.recovery.pending_frame = 7
     lat.recovery.pending_sent_ns = lat.recovery.clock()
-    # the model angle is chosen so the boosted command equals the measured angle; above the smoothing band
-    lat.update(make_cc(angle_deg=2.0 / 1.06), make_cs(v_ego=7.0, angle=2.0), 0, frame=7)
+    lat.update(make_cc(angle_deg=2.0), make_cs(v_ego=7.0, angle=2.0), 0, frame=7)  # below the boost and smoothing
     self.assertAlmostEqual(lat.apply_angle_last, 2.0, places=3)
     self.assertEqual(lat.recovery.pending_frame, -1)
 
