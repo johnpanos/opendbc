@@ -1,14 +1,21 @@
 """EV6 HDA II (Wind) long lateral: openpilot's model angle goes to the LFA_ALT (0xCB) angle request.
 
 Like Tesla and the stock-SCC profile, the model angle is not low-pass filtered above 10 mph, and the EV6 vehicle model
-sets the envelope (the panda checks the same geometry). Limits: 175 deg target, 5 deg/frame rate. The gas keeps lateral
+sets the envelope (the panda checks the same geometry). Limits: 175 deg target, 2.2 deg/frame rate. The gas keeps lateral
 control, the brake, standstill, gear and faults still withdraw it.
 
 Tracking (route 00000083, 2026-12-20): at the stock 0.85 torque-reduction gain the MDPS settles at ~88% of the 0xCB
 angle at freeway speed (StarPilot measured the same, 88.6%), so long curves ran wide. Above ~20 m/s the gain ceiling
 rises to 0.95, and from ~15 m/s the command is boosted by a few percent (at most 2 deg), both by speed. Below 10 mph
 the command is lightly smoothed, because the unfiltered model angle felt jerky in slow traffic.
+
+Command rate: the MDPS drops the request for a moment after the 0xCB angle moves too fast. On 2026-12-20..23 it did so
+three times at 11-12 mph, each after 280-350 deg/s for ~0.12 s. Other forks report a 2.33 deg per frame step check and
+stay at 2.2. The model angle is new only every 5th frame, so it is also spread over those frames instead of being sent as
+one step.
 """
+from collections import deque
+
 import numpy as np
 
 from opendbc.car import DT_CTRL, structs
@@ -23,6 +30,12 @@ from opendbc.car.vehicle_model import VehicleModel
 GearShifter = structs.CarState.GearShifter
 
 WIND_TARGET_ANGLE_MAX = 175.0  # deg, the model target bound for Wind long
+WIND_MAX_ANGLE_RATE = 2.2  # deg/frame (220 deg/s), below the reported 2.33 deg/frame step check of the MDPS
+
+# The mean of the last 5 frames of a target that is held for 5 frames is a straight line from one model output to the
+# next. It is 20 ms late, so it fades out between 25 and 34 mph, where the steps are small and the timing matters more.
+RAMP_FRAMES = 5  # 100 Hz control / 20 Hz model
+RAMP_BP, RAMP_V = [11.0, 15.0], [1.0, 0.0]  # speed (m/s) -> share of the ramped angle
 
 # speed (m/s) -> command boost; makes up part of the MDPS shortfall in steady curves
 BOOST_BP, BOOST_V = [8.0, 15.0, 25.0], [1.0, 1.05, 1.08]
@@ -45,6 +58,21 @@ def lateral_request_allowed(control, state, angle_fault) -> bool:
           not (state.brakePressed or state.steerFaultTemporary or state.steerFaultPermanent or angle_fault))
 
 
+class ModelRamp:
+  """Spreads each 20 Hz model step over the control frames until the next one."""
+
+  def __init__(self):
+    self.history: deque[float] = deque([0.0] * RAMP_FRAMES, maxlen=RAMP_FRAMES)
+
+  def reset(self, angle: float) -> None:
+    self.history.extend([angle] * RAMP_FRAMES)
+
+  def update(self, desired: float, v_ego: float) -> float:
+    self.history.append(desired)
+    share = float(np.interp(v_ego, RAMP_BP, RAMP_V))
+    return desired + share * (sum(self.history) / RAMP_FRAMES - desired) if share > 0.0 else desired
+
+
 class WindLateral:
   def __init__(self, CP, CAN):
     self.VM = VehicleModel(CP)
@@ -55,6 +83,7 @@ class WindLateral:
     self.gain_last = 0.0
     self.driver_override = False
     self.smooth = FirstOrderFilter(0.0, 0.0, DT_CTRL)
+    self.ramp = ModelRamp()
 
   def update(self, CC, CS, now_nanos: int, frame: int) -> bool:
     """Returns whether the request is active this tick. apply_angle_last and gain_last are the frame values."""
@@ -76,17 +105,19 @@ class WindLateral:
     desired = float(np.clip(CC.actuators.steeringAngleDeg, -WIND_TARGET_ANGLE_MAX, WIND_TARGET_ANGLE_MAX))
     desired = self._correct_reference(desired, active, CS, CC, bound, rejected, now_nanos)
     desired = boosted_angle(desired, out.vEgoRaw) if active else desired
-    # light smoothing below 10 mph, starting from where the wheel is whenever the request (re)starts
+    # the ramp, then light smoothing below 10 mph; both start from where the wheel is whenever the request (re)starts
     if active and not rejected:
+      desired = self.ramp.update(desired, out.vEgoRaw)
       self.smooth.update_alpha(float(np.interp(out.vEgoRaw, SMOOTH_BP, SMOOTH_V)))
       desired = self.smooth.update(desired)
     else:
       self.smooth.x = measured
+      self.ramp.reset(measured)
     angle = apply_steer_angle_limits_vm(desired, self.apply_angle_last, out.vEgoRaw, measured, active, self.params, self.VM)
     angle = apply_steer_angle_limits_vm(angle or desired, self.apply_angle_last, out.vEgoRaw, measured, active,
                                         self.params, self.VM)
     if active:
-      delta = min(get_max_angle_delta_vm(safety_speed, self.VM, self.params), self.params.ANGLE_LIMITS.MAX_ANGLE_RATE)
+      delta = min(get_max_angle_delta_vm(safety_speed, self.VM, self.params), WIND_MAX_ANGLE_RATE)
       angle = float(np.clip(angle, self.apply_angle_last - delta, self.apply_angle_last + delta))
     self.apply_angle_last = apply_steer_angle_limits_vm(angle, self.apply_angle_last, safety_speed, measured, active,
                                                         self.params, self.VM)
