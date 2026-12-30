@@ -44,6 +44,11 @@ BOOST_MAX_DEG = 2.0
 GAIN_CEILING_BP, GAIN_CEILING_V = [20.0, 25.0], [0.85, 0.95]
 # speed (m/s) -> low-pass time constant (s); 10 mph = 4.47 m/s
 SMOOTH_BP, SMOOTH_V = [2.0, 4.47], [0.2, 0.0]
+# The column torque sensor shakes at 5-7 Hz while the MDPS turns the wheel. Each peak lowers the steering strength, which
+# falls 3.5x faster than it recovers. A short low-pass removes the shake; a real hold still gets through (see _driver_torque).
+TORQUE_FILTER_RC = 0.05  # s
+# speed (m/s) -> share of the filter used: full up to 36 mph, none from 45 mph
+TORQUE_FILTER_BP, TORQUE_FILTER_V = [16.1, 20.1], [1.0, 0.0]
 
 
 def boosted_angle(desired: float, v_ego: float) -> float:
@@ -79,6 +84,7 @@ class WindLateral:
     self.params = CarControllerParams(CP)
     self.reference = AngleSteeringReference()
     self.recovery = AngleTxRecovery(0xCB, CAN.ECAN)
+    self.torque_filter = FirstOrderFilter(0.0, TORQUE_FILTER_RC, DT_CTRL)
     self.apply_angle_last = 0.0
     self.gain_last = 0.0
     self.driver_override = False
@@ -121,9 +127,17 @@ class WindLateral:
       angle = float(np.clip(angle, self.apply_angle_last - delta, self.apply_angle_last + delta))
     self.apply_angle_last = apply_steer_angle_limits_vm(angle, self.apply_angle_last, safety_speed, measured, active,
                                                         self.params, self.VM)
-    self.gain_last = angle_torque_reduction_gain(out.steeringTorque, out.vEgoRaw, active, self.gain_last,
+    self.gain_last = angle_torque_reduction_gain(self._driver_torque(out, active), out.vEgoRaw, active, self.gain_last,
                                                  high_speed_ceiling=float(np.interp(out.vEgoRaw, GAIN_CEILING_BP, GAIN_CEILING_V)))
     return active
+
+  def _driver_torque(self, out, active) -> float:
+    """Driver torque for the strength: raw when the driver is really on the wheel, lightly filtered otherwise."""
+    raw = out.steeringTorque
+    filtered = self.torque_filter.update(raw)
+    if not active or out.steeringPressed or abs(raw) >= self.params.STEER_THRESHOLD:
+      return raw
+    return raw + float(np.interp(out.vEgoRaw, TORQUE_FILTER_BP, TORQUE_FILTER_V)) * (filtered - raw)
 
   def _correct_reference(self, desired, active, CS, CC, bound, rejected, now_nanos):
     reference = CS.angle_reference

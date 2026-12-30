@@ -1,5 +1,8 @@
+import math
 import unittest
 from types import SimpleNamespace
+
+import numpy as np
 
 from opendbc.car import structs
 from opendbc.car.hyundai.angle_tx_recovery import AngleTxRecovery
@@ -8,6 +11,7 @@ from opendbc.car.hyundai.ev6_long_lateral import (BOOST_MAX_DEG, RAMP_FRAMES, WI
                                                    ModelRamp, WindLateral, boosted_angle, lateral_request_allowed)
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.tests.test_ev6_long_profile import wind_cp
+from opendbc.car.hyundai.ev6_long_lateral import GAIN_CEILING_BP, GAIN_CEILING_V
 
 GearShifter = structs.CarState.GearShifter
 NS = 1_000_000_000
@@ -165,6 +169,49 @@ class TestWindLateralCommand(unittest.TestCase):
     for frame in range(60):
       lat.update(make_cc(angle_deg=500.0), make_cs(v_ego=20.0, angle=0.0), frame * 10_000_000, frame=frame)
     self.assertLessEqual(lat.apply_angle_last, WIND_TARGET_ANGLE_MAX + 1e-6)
+
+  def _strengths(self, torque, v_ego, frames=300):
+    """Strength per frame after 4 s of quiet driving; torque(i) is the sensor reading on frame i."""
+    lat = wind_lateral()
+    out, over = [], 0
+    for i in range(-400, frames):
+      raw = torque(i) if i >= 0 else 0.0
+      over = min(max(over + (1 if abs(raw) > 250 else -1), 0), 11)  # CarState.update_steering_pressed
+      cs = make_cs(v_ego=v_ego, torque=raw)
+      cs.out.steeringPressed = over > 5
+      lat.update(make_cc(angle_deg=0.0), cs, (i + 401) * 10_000_000, frame=i + 401)
+      if i >= 0:
+        out.append(lat.gain_last)
+    return out
+
+  @staticmethod
+  def _unfiltered(torque, v_ego, frames=300):
+    ceiling = float(np.interp(v_ego, GAIN_CEILING_BP, GAIN_CEILING_V))
+    out, gain = [], round(ceiling / 0.004 - 0.5) * 0.004
+    for i in range(frames):
+      gain = angle_torque_reduction_gain(torque(i), v_ego, True, gain, high_speed_ceiling=ceiling)
+      out.append(gain)
+    return out
+
+  def test_sensor_shake_keeps_the_strength(self):
+    def shake(i):
+      return 160.0 * math.sin(2 * math.pi * 6 * i / 100)
+    self.assertLess(min(self._unfiltered(shake, 12.0)), 0.80)
+    self.assertGreater(min(self._strengths(shake, 12.0)), 0.84)
+
+  def test_light_steady_push_still_lowers_the_strength(self):
+    new, old = self._strengths(lambda i: 200.0, 12.0), self._unfiltered(lambda i: 200.0, 12.0)
+    self.assertAlmostEqual(new[-1], old[-1], places=3)
+    reach = [next(i for i, g in enumerate(x) if g < 0.61) for x in (new, old)]
+    self.assertLessEqual(reach[0] - reach[1], 6)  # at most 60 ms later
+
+  def test_hard_push_is_not_delayed(self):
+    self.assertEqual(self._strengths(lambda i: 500.0, 12.0), self._unfiltered(lambda i: 500.0, 12.0))
+
+  def test_no_torque_filter_from_45_mph(self):
+    def push(i):
+      return 150.0 + 80.0 * math.sin(2 * math.pi * 6 * i / 100)
+    self.assertEqual(self._strengths(push, 20.2), self._unfiltered(push, 20.2))
 
   def test_brake_inactive_and_neutral_angle(self):
     lat = wind_lateral()
