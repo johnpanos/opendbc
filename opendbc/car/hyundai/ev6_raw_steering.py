@@ -90,6 +90,13 @@ def build_suites(VM, params) -> dict[str, Suite]:
     return [RawTest(f"{mph:g} mph, {'left' if side > 0 else 'right'} first, {what}, strength {strength:g}", mph, kind,
                     int(side * round(angle)), round(strength * STRENGTH_STEPS), rate, hold) for side in (1, -1)]
 
+  def small(mph: float, angle: float, strength: float, slow: bool) -> list[RawTest]:
+    # corrections as small as the driving model's own, where friction and play decide. Slow: 1 deg/s, to see where it sticks
+    rate = 0.1 if slow else min(PANDA_SHARE * panda_step(mph * CV.MPH_TO_MS + ROAD_TOLERANCE, VM, params), MAX_STEP)
+    return [RawTest(f"{mph:g} mph, {'left' if side > 0 else 'right'} first, small {angle:g} deg{' at 1 deg/s' if slow else ''}, strength {strength:g}",
+                    mph, 'swing', int(side * round(angle * ANGLE_STEPS)), round(strength * STRENGTH_STEPS), rate, 0.3 if slow else 0.8)
+            for side in (1, -1)]
+
   suites = {
     'lot-strength': Suite(tuple(t for s in (0.5, 0.7, 0.85, 1.0) for t in lot(10, 90, s, 120)), 5, True, LOT_TOLERANCE),
     'lot-size': Suite(tuple(t for a in (45, 135, 170) for t in lot(10, a, 1.0, 120)), 5, True, LOT_TOLERANCE),
@@ -99,10 +106,17 @@ def build_suites(VM, params) -> dict[str, Suite]:
     'lot-slow': Suite(tuple(t for a in (90, 170) for t in lot(6, a, 1.0, 120)), 5, True, LOT_TOLERANCE),
   }
   for mph in (20, 30, 36, 46, 56):
-    tests = [t for s in (0.6, 0.75, 0.85, 0.95, 1.0) for t in road(mph, 0.5, s)]
-    tests += [t for s in (0.85, 1.0) for t in road(mph, 0.8, s)]
-    tests += [t for s in (0.85, 1.0) for t in road(mph, 0.35, s, 'sine')[:1]]
+    tests = [t for s in (0.6, 0.75, 0.85, 0.95) for t in road(mph, 0.5, s)]
+    tests += [t for s in (0.85, 0.95) for t in road(mph, 0.8, s)]
+    tests += [t for s in (0.85, 0.95) for t in road(mph, 0.35, s, 'sine')[:1]]
     suites[f'road-{mph}'] = Suite(tuple(tests), 3, False, ROAD_TOLERANCE)
+  for mph in (30, 46):
+    tests = [t for s in (0.85, 0.95) for angle, slow in ((0.2, False), (0.5, False), (1.0, False), (0.5, True), (1.0, True))
+             for t in small(mph, angle, s, slow)]
+    suites[f'small-{mph}'] = Suite(tuple(tests), 3, False, ROAD_TOLERANCE)
+    # strength above 0.95 has never been driven: only after the first lot test's results have been read
+    tests = [t for a in (0.5, 0.8) for t in road(mph, a, 1.0)] + road(mph, 0.35, 1.0, 'sine')[:1]
+    suites[f'full-{mph}'] = Suite(tuple(tests), 3, False, ROAD_TOLERANCE)
   return suites
 
 
@@ -117,7 +131,7 @@ def waveform(test: RawTest, start: int, base: int) -> tuple[int, ...]:
   def frames(seconds: float) -> int:
     return max(round(seconds / DT_CTRL), 0)
 
-  out = _ramp(start, base, test.rate / 2.0) + [base] * frames(SETTLE_S)
+  out = _ramp(start, base, max(test.rate / 2.0, 0.5)) + [base] * frames(SETTLE_S)
   if test.kind == 'sine':  # three turns of 1 Hz
     out += [base + round(test.angle * math.sin(2 * math.pi * i * DT_CTRL)) for i in range(1, 301)]
   else:
