@@ -1,14 +1,16 @@
 """The EV6 steering experiments, alone and together. With all of them off, test_ev6_long_lateral.py is the driven tune's own test."""
 import itertools
 import math
+import random
 import unittest
 
 from opendbc.car.hyundai.ev6_experiments import SteeringExperiments
 from opendbc.car.hyundai.ev6_hda2 import angle_torque_reduction_gain
-from opendbc.car.hyundai.ev6_long_lateral import (BOOST_MAX_DEG, CORRECTION_MAX_DEG, CAPPED_ANGLE_RATE, RAMP_FRAMES, WIND_TARGET_ANGLE_MAX, ModelRamp)
+from opendbc.car.hyundai.ev6_long_lateral import (BOOST_MAX_DEG, CORRECTION_MAX_DEG, CAPPED_ANGLE_RATE, HANDS_OFF_CEILING, RAMP_FRAMES,
+                                                   WIND_TARGET_ANGLE_MAX, ModelRamp)
 from opendbc.car.hyundai.tests.test_ev6_long_lateral import make_cc, make_cs, wind_lateral
 
-ALL = [SteeringExperiments(*x) for x in itertools.product((False, True), repeat=3)]
+ALL = [SteeringExperiments(*x) for x in itertools.product((False, True), repeat=4)]
 
 
 def lateral(**kwargs):
@@ -19,7 +21,7 @@ def lateral(**kwargs):
 
 class TestDefaults(unittest.TestCase):
   def test_everything_is_off(self):
-    self.assertEqual(wind_lateral().experiments, SteeringExperiments(False, False, False))
+    self.assertEqual(wind_lateral().experiments, SteeringExperiments(False, False, False, False))
 
 
 class TestCommandCap(unittest.TestCase):
@@ -159,6 +161,74 @@ class TestWheelCorrection(unittest.TestCase):
     lat.correction.value = 1.5
     lat.update(make_cc(lat=False), make_cs(v_ego=20.0, angle=3.0), 10_000_000, frame=1)
     self.assertEqual(lat.correction.value, 0.0)
+
+
+class TestHandsOffStrength(unittest.TestCase):
+  @staticmethod
+  def _drive(torque, v_ego, frames, pressed=lambda i: False, **kwargs):
+    lat, out = lateral(**kwargs), []
+    for i in range(frames):
+      cs = make_cs(v_ego=v_ego, torque=torque(i))
+      cs.out.steeringPressed = pressed(i)
+      lat.update(make_cc(angle_deg=0.0), cs, (i + 1) * 10_000_000, frame=i + 1)
+      out.append(lat.gain_last)
+    return out
+
+  def test_rises_slowly_and_stops_at_the_ceiling(self):
+    for v_ego in (11.5, 14.0, 18.0, 22.0):
+      new, old = (self._drive(lambda i: 0.0, v_ego, 900, hands_off_strength=x) for x in (True, False))
+      self.assertGreater(new[-1], 0.94)
+      self.assertLessEqual(max(new), HANDS_OFF_CEILING + 1e-6)
+      full = next(i for i, g in enumerate(old) if g == old[-1])
+      self.assertEqual(new[:full + 95], old[:full + 95])  # nothing extra for the first second
+      self.assertLessEqual(max(b - a for a, b in zip(new[full:], new[full + 1:], strict=False)), 0.0041)
+
+  def test_speeding_up_never_raises_it_faster_than_the_driven_rule(self):
+    lat, out = lateral(hands_off_strength=True), []
+    for i in range(2500):
+      lat.update(make_cc(angle_deg=0.0), make_cs(v_ego=18.0 + max(i - 900, 0) * 0.006), (i + 1) * 10_000_000, frame=i + 1)
+      out.append(lat.gain_last)
+    self.assertLessEqual(max(b - a for a, b in zip(out, out[1:], strict=False)), 0.0041)
+
+  def test_below_22_mph_it_is_the_driven_strength(self):
+    for v_ego in (3.0, 6.0, 9.8):
+      self.assertEqual(self._drive(lambda i: 0.0, v_ego, 900, hands_off_strength=True), self._drive(lambda i: 0.0, v_ego, 900))
+
+  def test_the_freeway_is_unchanged(self):
+    self.assertEqual(self._drive(lambda i: 0.0, 30.0, 900, hands_off_strength=True), self._drive(lambda i: 0.0, 30.0, 900))
+
+  def test_a_hand_gets_the_driven_strength_within_80_ms(self):
+    for v_ego, push, filt in itertools.product((11.5, 14.0, 18.0), (130.0, 160.0, 250.0, 400.0), (False, True)):
+      def torque(i, push=push):
+        return push if i >= 900 else 0.0
+      new, old = (self._drive(torque, v_ego, 1100, hands_off_strength=x, torque_filter=filt) for x in (True, False))
+      late = next(i for i in range(900, 1100) if old[i] < old[899] - 0.004)  # when the driven rule first reacts
+      self.assertEqual(new[late + 8:], old[late + 8:], (v_ego, push, filt))
+      for i in range(late, late + 8):
+        self.assertLessEqual(new[i + 1] - new[i], old[i + 1] - old[i] + 1e-6)  # falls at least as fast
+
+  def test_a_light_hand_ends_it_too(self):
+    new = self._drive(lambda i: 70.0 if i >= 900 else 0.0, 12.0, 1100, hands_off_strength=True)
+    old = self._drive(lambda i: 70.0 if i >= 900 else 0.0, 12.0, 1100)
+    self.assertGreater(new[899], 0.94)
+    self.assertEqual(new[-100:], old[-100:])  # below what the driven rule reacts to
+
+  def test_never_below_the_driven_strength_and_never_up_with_a_hand_on(self):
+    rng = random.Random(1)
+    for v_ego in (8.0, 12.0, 15.0, 22.0):
+      steps = [rng.choice((0.0, 0.0, 40.0, 90.0, 200.0, -300.0)) for _ in range(20)]
+      new, old = (self._drive(lambda i, s=steps: s[i // 150], v_ego, 3000, hands_off_strength=x) for x in (True, False))
+      self.assertTrue(all(a >= b - 1e-9 for a, b in zip(new, old, strict=True)))
+      for i in range(20):
+        if abs(steps[i]) >= 90.0:
+          self.assertEqual(new[i * 150 + 60:(i + 1) * 150], old[i * 150 + 60:(i + 1) * 150])
+
+  def test_a_new_request_starts_over(self):
+    lat = lateral(hands_off_strength=True)
+    for i in range(900):
+      lat.update(make_cc(angle_deg=0.0), make_cs(v_ego=12.0), (i + 1) * 10_000_000, frame=i + 1)
+    lat.update(make_cc(lat=False), make_cs(v_ego=12.0), 9_010_000_000, frame=901)
+    self.assertEqual((lat.gain_last, lat.hands_off.extra), (0.0, 0.0))
 
 
 class TestTogether(unittest.TestCase):

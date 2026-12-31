@@ -9,7 +9,7 @@ angle at freeway speed (StarPilot measured the same, 88.6%), so long curves ran 
 rises to 0.95, and from ~15 m/s the command is boosted by a few percent (at most 2 deg), both by speed. Below 10 mph
 the command is lightly smoothed, because the unfiltered model angle felt jerky in slow traffic.
 
-Three experiments change this, all off by default (see ev6_experiments.py).
+Four experiments change this, all off by default (see ev6_experiments.py).
 
 Command cap: the MDPS drops the request for a moment after the 0xCB angle moves too fast. On 2026-12-20..23 it did so
 three times at 11-12 mph, each after 280-350 deg/s for ~0.12 s. Other forks report a 2.33 deg per frame step check and
@@ -52,6 +52,17 @@ SMOOTH_BP, SMOOTH_V = [2.0, 4.47], [0.2, 0.0]
 TORQUE_FILTER_RC = 0.05  # s
 # speed (m/s) -> share of the filter used: full up to 36 mph, none from 45 mph
 TORQUE_FILTER_BP, TORQUE_FILTER_V = [16.1, 20.1], [1.0, 0.0]
+# Hands-off strength experiment. The MDPS stops short of the angle in proportion to how far the strength is below 1.0: 88% at
+# 0.85 and 95.5% at 0.95 on the freeway. 0.95 was driven for 227 min above 56 mph; below 45 mph nothing over 0.86 was, and
+# 0.99 was never driven. So this stops at 0.95. It only ever adds to the driven strength, and only while no hand is felt.
+# Below 22 mph it adds nothing: there are too few hands-off curves in the recordings to judge the overshoot.
+HANDS_OFF_CEILING = 0.95
+HANDS_OFF_SPEED_BP, HANDS_OFF_SPEED_V = [9.84, 11.2], [0.0, 1.0]  # m/s -> share of the rise
+HANDS_OFF_WAIT_FRAMES = 100   # 1 s without a hand before it rises
+HANDS_OFF_UP = 0.0005         # per frame: 0.85 to 0.95 in 2 s
+HANDS_OFF_DOWN = 0.014        # per frame, on top of the driven strength's own fall: gone in 80 ms
+HAND_TORQUE = 60.0            # column torque after HAND_TORQUE_RC. The wheel's touch sensor read "off" for 99% of the time under it
+HAND_TORQUE_RC = 0.3          # s
 
 # Wheel correction experiment, in place of the boost and the older reference correction. Two things leave the wheel short of the
 # angle asked: strength below 1.0, and give in the steering (the MDPS angle runs 0.10 deg per Nm of motor torque ahead of the
@@ -133,6 +144,33 @@ class WheelCorrection:
     return desired + self.value
 
 
+class HandsOffStrength:
+  """Strength added to the driven one while no hand is felt. Zero whenever the driven rule sees a hand."""
+
+  def __init__(self):
+    self.torque = FirstOrderFilter(0.0, HAND_TORQUE_RC, DT_CTRL)
+    self.quiet_frames = 0
+    self.extra = 0.0
+
+  def reset(self) -> None:
+    self.quiet_frames = 0
+    self.extra = 0.0
+
+  def update(self, raw_torque: float, pressed: bool, base: float, base_ceiling: float, last: float, v_ego: float) -> float:
+    hand = pressed or abs(self.torque.update(raw_torque)) >= HAND_TORQUE or base < base_ceiling - 0.004
+    self.quiet_frames = 0 if hand else self.quiet_frames + 1
+    room = max(HANDS_OFF_CEILING - base, 0.0) * float(np.interp(v_ego, HANDS_OFF_SPEED_BP, HANDS_OFF_SPEED_V))
+    if hand:
+      self.extra = max(self.extra - HANDS_OFF_DOWN, 0.0)
+    elif self.quiet_frames > HANDS_OFF_WAIT_FRAMES:
+      self.extra += HANDS_OFF_UP
+    self.extra = min(self.extra, room)
+    if self.extra <= 0.0:
+      return base
+    # in the frame's own steps, never up by more than one of them per message, like the driven rule
+    return max(base, min(int((base + self.extra) / 0.004 + 1e-6) * 0.004, last + 0.004))
+
+
 class WindLateral:
   def __init__(self, CP, CAN):
     self.experiments = SteeringExperiments()  # set once by openpilot when a drive starts
@@ -143,6 +181,8 @@ class WindLateral:
     self.torque_filter = FirstOrderFilter(0.0, TORQUE_FILTER_RC, DT_CTRL)
     self.apply_angle_last = 0.0
     self.gain_last = 0.0
+    self.driven_gain = 0.0  # the strength without the hands-off experiment
+    self.hands_off = HandsOffStrength()
     self.driver_override = False
     self.smooth = FirstOrderFilter(0.0, 0.0, DT_CTRL)
     self.ramp = ModelRamp()
@@ -160,6 +200,7 @@ class WindLateral:
       self.apply_angle_last = float(np.clip(measured, -self.params.ANGLE_LIMITS.STEER_ANGLE_MAX,
                                             self.params.ANGLE_LIMITS.STEER_ANGLE_MAX))
       self.gain_last = 0.0
+      self.driven_gain = 0.0
 
     safety_speed = max(out.vEgoRaw - 1.0, 1.0)
     bound = min(get_max_angle_vm(safety_speed, self.VM, self.params), WIND_TARGET_ANGLE_MAX)
@@ -197,8 +238,16 @@ class WindLateral:
     self.apply_angle_last = apply_steer_angle_limits_vm(angle, self.apply_angle_last, safety_speed, measured, active,
                                                         self.params, self.VM)
     self.limited = abs(self.apply_angle_last - desired) > 0.1
-    self.gain_last = angle_torque_reduction_gain(self._driver_torque(out, active), out.vEgoRaw, active, self.gain_last,
-                                                 high_speed_ceiling=gain_ceiling(out.vEgoRaw))
+    last_gain = self.gain_last
+    self.driven_gain = angle_torque_reduction_gain(self._driver_torque(out, active), out.vEgoRaw, active, self.driven_gain,
+                                                   high_speed_ceiling=gain_ceiling(out.vEgoRaw))
+    self.gain_last = self.driven_gain
+    if self.experiments.hands_off_strength:
+      if active:
+        self.gain_last = self.hands_off.update(out.steeringTorque, out.steeringPressed, self.driven_gain,
+                                                gain_ceiling(out.vEgoRaw), last_gain, out.vEgoRaw)
+      else:
+        self.hands_off.reset()
     return active
 
   def _driver_torque(self, out, active) -> float:
