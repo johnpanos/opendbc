@@ -1,3 +1,4 @@
+import itertools
 import math
 import random
 import unittest
@@ -123,6 +124,19 @@ class TestRawPath(unittest.TestCase):
         self.assertEqual(rig.raw.last_result, 'good')
         rig.wheel = rig.ask = rig.lat.apply_angle_last = 0.0
         rig.raw.wanted = False
+
+  def test_no_steering_experiment_shows_in_a_run(self):
+    # all sixteen combinations send the same frames, so none has to be off for the raw test
+    runs = set()
+    for on in itertools.product((False, True), repeat=4):
+      rig = Rig('road-36', SteeringExperiments(*on))
+      sent = [rig.start()]
+      rig.ask = 9.0
+      while rig.raw.running:
+        rig.wheel = sent[-1][1] / 11
+        sent.append(rig.tick(torque=40.0))
+      runs.add(tuple(sent))
+    self.assertEqual(len(runs), 1)
 
   def test_the_frame_can_hold_every_planned_value(self):
     packer = CANPacker('hyundai_canfd_generated')
