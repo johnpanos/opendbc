@@ -9,7 +9,7 @@ angle at freeway speed (StarPilot measured the same, 88.6%), so long curves ran 
 rises to 0.95, and from ~15 m/s the command is boosted by a few percent (at most 2 deg), both by speed. Below 10 mph
 the command is lightly smoothed, because the unfiltered model angle felt jerky in slow traffic.
 
-Three experiments change this, all off by default (see ev6_experiments.py).
+Two experiments change this, all off by default (see ev6_experiments.py).
 
 Command cap: the MDPS drops the request for a moment after the 0xCB angle moves too fast. On 2026-12-20..23 it did so
 three times at 11-12 mph, each after 280-350 deg/s for ~0.12 s. Other forks report a 2.33 deg per frame step check and
@@ -45,10 +45,6 @@ BOOST_BP, BOOST_V = [8.0, 15.0, 25.0], [1.0, 1.05, 1.08]
 BOOST_MAX_DEG = 2.0
 # speed (m/s) -> torque-reduction gain ceiling at speed (the stock profile uses 0.85 everywhere above 1.5 m/s)
 GAIN_CEILING_BP, GAIN_CEILING_V = [20.0, 25.0], [0.85, 0.95]
-# Strong steering experiment: aims for ~98% of the desired curvature. The schedule above left the car at 91-95%, worst at
-# 16-25 m/s. Never driven, and most deep line crossings on the schedule above were already on the inside of the curve.
-STRONG_BOOST_BP, STRONG_BOOST_V = [4.5, 10.0, 16.0, 25.0], [1.06, 1.06, 1.07, 1.11]
-STRONG_GAIN_CEILING_BP, STRONG_GAIN_CEILING_V = [12.0, 18.0], [0.85, 0.95]
 # speed (m/s) -> low-pass time constant (s); 10 mph = 4.47 m/s
 SMOOTH_BP, SMOOTH_V = [2.0, 4.47], [0.2, 0.0]
 # The column torque sensor shakes at 5-7 Hz while the MDPS turns the wheel. Each peak lowers the steering strength, which
@@ -58,15 +54,13 @@ TORQUE_FILTER_RC = 0.05  # s
 TORQUE_FILTER_BP, TORQUE_FILTER_V = [16.1, 20.1], [1.0, 0.0]
 
 
-def boosted_angle(desired: float, v_ego: float, strong: bool = False) -> float:
-  bp, v = (STRONG_BOOST_BP, STRONG_BOOST_V) if strong else (BOOST_BP, BOOST_V)
-  extra = desired * (float(np.interp(v_ego, bp, v)) - 1.0)
+def boosted_angle(desired: float, v_ego: float) -> float:
+  extra = desired * (float(np.interp(v_ego, BOOST_BP, BOOST_V)) - 1.0)
   return desired + float(np.clip(extra, -BOOST_MAX_DEG, BOOST_MAX_DEG))
 
 
-def gain_ceiling(v_ego: float, strong: bool = False) -> float:
-  bp, v = (STRONG_GAIN_CEILING_BP, STRONG_GAIN_CEILING_V) if strong else (GAIN_CEILING_BP, GAIN_CEILING_V)
-  return float(np.interp(v_ego, bp, v))
+def gain_ceiling(v_ego: float) -> float:
+  return float(np.interp(v_ego, GAIN_CEILING_BP, GAIN_CEILING_V))
 
 
 def lateral_request_allowed(control, state, angle_fault) -> bool:
@@ -124,7 +118,7 @@ class WindLateral:
 
     desired = float(np.clip(CC.actuators.steeringAngleDeg, -WIND_TARGET_ANGLE_MAX, WIND_TARGET_ANGLE_MAX))
     desired = self._correct_reference(desired, active, CS, CC, bound, rejected, now_nanos)
-    desired = boosted_angle(desired, out.vEgoRaw, self.experiments.strong_steering) if active else desired
+    desired = boosted_angle(desired, out.vEgoRaw) if active else desired
     # the ramp (command cap only), then light smoothing below 10 mph; both start from where the wheel is whenever the request (re)starts
     if active and not rejected:
       if self.experiments.command_cap:
@@ -144,7 +138,7 @@ class WindLateral:
     self.apply_angle_last = apply_steer_angle_limits_vm(angle, self.apply_angle_last, safety_speed, measured, active,
                                                         self.params, self.VM)
     self.gain_last = angle_torque_reduction_gain(self._driver_torque(out, active), out.vEgoRaw, active, self.gain_last,
-                                                 high_speed_ceiling=gain_ceiling(out.vEgoRaw, self.experiments.strong_steering))
+                                                 high_speed_ceiling=gain_ceiling(out.vEgoRaw))
     return active
 
   def _driver_torque(self, out, active) -> float:

@@ -5,11 +5,10 @@ import unittest
 
 from opendbc.car.hyundai.ev6_experiments import SteeringExperiments
 from opendbc.car.hyundai.ev6_hda2 import angle_torque_reduction_gain
-from opendbc.car.hyundai.ev6_long_lateral import (BOOST_MAX_DEG, CAPPED_ANGLE_RATE, RAMP_FRAMES, WIND_TARGET_ANGLE_MAX, ModelRamp,
-                                                   boosted_angle, gain_ceiling)
+from opendbc.car.hyundai.ev6_long_lateral import (BOOST_MAX_DEG, CAPPED_ANGLE_RATE, RAMP_FRAMES, WIND_TARGET_ANGLE_MAX, ModelRamp)
 from opendbc.car.hyundai.tests.test_ev6_long_lateral import make_cc, make_cs, wind_lateral
 
-ALL = [SteeringExperiments(*x) for x in itertools.product((False, True), repeat=3)]
+ALL = [SteeringExperiments(*x) for x in itertools.product((False, True), repeat=2)]
 
 
 def lateral(**kwargs):
@@ -20,26 +19,7 @@ def lateral(**kwargs):
 
 class TestDefaults(unittest.TestCase):
   def test_everything_is_off(self):
-    self.assertEqual(wind_lateral().experiments, SteeringExperiments(False, False, False))
-
-
-class TestStrongSteering(unittest.TestCase):
-  def test_boost_by_speed(self):
-    self.assertAlmostEqual(boosted_angle(4.0, 3.0, True), 4.24)  # held at the first point below 4.5 m/s
-    self.assertAlmostEqual(boosted_angle(4.0, 16.0, True), 4.28)
-    self.assertAlmostEqual(boosted_angle(-4.0, 30.0, True), -4.44)
-    self.assertAlmostEqual(boosted_angle(50.0, 30.0, True), 50.0 + BOOST_MAX_DEG)
-
-  def test_freeway_command_settles_boosted(self):
-    lat = lateral(strong_steering=True)
-    for frame in range(1, 300):
-      lat.update(make_cc(angle_deg=4.0), make_cs(v_ego=30.0, angle=lat.apply_angle_last), frame * 10_000_000, frame=frame)
-    self.assertAlmostEqual(lat.apply_angle_last, 4.44, places=2)
-
-  def test_full_strength_starts_at_a_lower_speed(self):
-    self.assertAlmostEqual(gain_ceiling(10.0, True), 0.85)
-    self.assertAlmostEqual(gain_ceiling(18.0, True), 0.95)
-    self.assertAlmostEqual(gain_ceiling(18.0), 0.85)
+    self.assertEqual(wind_lateral().experiments, SteeringExperiments(False, False))
 
 
 class TestCommandCap(unittest.TestCase):
