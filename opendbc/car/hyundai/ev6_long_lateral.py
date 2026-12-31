@@ -21,11 +21,13 @@ from collections import deque
 import numpy as np
 
 from opendbc.car import DT_CTRL, structs
+from opendbc.car.carlog import carlog
 from opendbc.car.common.filter_simple import FirstOrderFilter
 from opendbc.car.hyundai.angle_steering_reference import AngleSteeringReference
 from opendbc.car.hyundai.angle_tx_recovery import AngleTxRecovery
 from opendbc.car.hyundai.ev6_experiments import SteeringExperiments
 from opendbc.car.hyundai.ev6_hda2 import angle_torque_reduction_gain
+from opendbc.car.hyundai.ev6_raw_steering import ANGLE_STEPS, STRENGTH_STEPS, RawCommand, RawInput, RawSteering
 from opendbc.car.hyundai.values import CarControllerParams
 from opendbc.car.lateral import apply_steer_angle_limits_vm, get_max_angle_delta_vm, get_max_angle_vm
 from opendbc.car.vehicle_model import VehicleModel
@@ -188,6 +190,7 @@ class WindLateral:
     self.ramp = ModelRamp()
     self.correction = WheelCorrection()
     self.limited = False  # the last angle was held back by a limit
+    self.raw: RawSteering | None = None  # the raw steering test, attached by openpilot only while one is chosen
 
   def update(self, CC, CS, now_nanos: int, frame: int) -> bool:
     """Returns whether the request is active this tick. apply_angle_last and gain_last are the frame values."""
@@ -201,6 +204,11 @@ class WindLateral:
                                             self.params.ANGLE_LIMITS.STEER_ANGLE_MAX))
       self.gain_last = 0.0
       self.driven_gain = 0.0
+
+    if self.raw is not None:
+      raw_active = self._raw_step(self.raw, CC, CS, now_nanos, rejected)
+      if raw_active is not None:
+        return raw_active
 
     safety_speed = max(out.vEgoRaw - 1.0, 1.0)
     bound = min(get_max_angle_vm(safety_speed, self.VM, self.params), WIND_TARGET_ANGLE_MAX)
@@ -249,6 +257,31 @@ class WindLateral:
       else:
         self.hands_off.reset()
     return active
+
+  def _raw_step(self, raw: RawSteering, CC, CS, now_nanos: int, rejected: bool) -> bool | None:
+    """The raw steering test's command goes to the frame as it is. None: no run is on, so the steering below goes on."""
+    out, measured = CS.out, CS.angle_steering_angle
+    allowed = lateral_request_allowed(CC, out, CS.angle_steering_fault) and CC.latActive and not self.driver_override
+    try:
+      command = raw.step(RawInput(now_ns=now_nanos, allowed=bool(allowed), wheel=measured, v_ego=out.vEgoRaw, torque=out.steeringTorque,
+                                  pressed=out.steeringPressed, fault=CS.angle_steering_fault, rejected=rejected, sent_angle=self.apply_angle_last))
+    except Exception:
+      carlog.exception("raw steering test removed")
+      self.raw = None
+      command = RawCommand(False, 0, 0)  # let go for this step, then steer normally
+    if command is None:
+      return None
+    limit = self.params.ANGLE_LIMITS.STEER_ANGLE_MAX
+    self.apply_angle_last = command.angle / ANGLE_STEPS if command.active else float(np.clip(measured, -limit, limit))
+    self.gain_last = self.driven_gain = command.strength / STRENGTH_STEPS if command.active else 0.0
+    # the normal steering starts again from here, not from what it remembers
+    self.reference.reset()
+    self.hands_off.reset()
+    self.correction.reset(out.steeringAngleDeg)
+    self.smooth.x = self.apply_angle_last
+    self.ramp.reset(self.apply_angle_last)
+    self.limited = False
+    return command.active
 
   def _driver_torque(self, out, active) -> float:
     """Driver torque for the strength. With the torque filter: raw when the driver is on the wheel, else lightly filtered."""
