@@ -9,7 +9,7 @@ angle at freeway speed (StarPilot measured the same, 88.6%), so long curves ran 
 rises to 0.95, and from ~15 m/s the command is boosted by a few percent (at most 2 deg), both by speed. Below 10 mph
 the command is lightly smoothed, because the unfiltered model angle felt jerky in slow traffic.
 
-Two experiments change this, all off by default (see ev6_experiments.py).
+Three experiments change this, all off by default (see ev6_experiments.py).
 
 Command cap: the MDPS drops the request for a moment after the 0xCB angle moves too fast. On 2026-12-20..23 it did so
 three times at 11-12 mph, each after 280-350 deg/s for ~0.12 s. Other forks report a 2.33 deg per frame step check and
@@ -53,6 +53,20 @@ TORQUE_FILTER_RC = 0.05  # s
 # speed (m/s) -> share of the filter used: full up to 36 mph, none from 45 mph
 TORQUE_FILTER_BP, TORQUE_FILTER_V = [16.1, 20.1], [1.0, 0.0]
 
+# Wheel correction experiment, in place of the boost and the older reference correction. Two things leave the wheel short of the
+# angle asked: strength below 1.0, and give in the steering (the MDPS angle runs 0.10 deg per Nm of motor torque ahead of the
+# wheel sensor, which openpilot's vehicle model is calibrated to). Both show up in the wheel sensor, so this slowly adds the
+# difference between where the wheel should be by now and where it is.
+CORRECTION_KI = 2.0  # 1/s, and twice that while the wheel is past the angle asked
+CORRECTION_MAX_DEG, CORRECTION_BASE_DEG, CORRECTION_SHARE = 2.0, 0.5, 0.12  # at most 0.5 deg + 12% of the angle, and 2 deg
+# m/s -> share of the correction; the rest is the driven boost. Below 22 mph the recordings have too little hands-off driving to
+# show that the correction doesn't overshoot, so there the steering is the driven one. All of it from 25 mph.
+CORRECTION_SPEED_BP, CORRECTION_SPEED_V = [9.84, 11.2], [0.0, 1.0]
+RESPONSE_FRAMES = 4  # the wheel follows a command 40 ms later,
+RESPONSE_BP, RESPONSE_V = [9.0, 13.0], [0.08, 0.12]  # then with this time constant (s), by speed (m/s)
+CORRECTION_HAND_TORQUE, CORRECTION_HAND_RC = 60.0, 0.3  # column torque after this low-pass (s): a hand, so it holds still
+CORRECTION_BLEED = 0.02  # share lost per frame while the driver is steering: gone in about a second
+
 
 def boosted_angle(desired: float, v_ego: float) -> float:
   extra = desired * (float(np.interp(v_ego, BOOST_BP, BOOST_V)) - 1.0)
@@ -85,6 +99,40 @@ class ModelRamp:
     return desired + share * (sum(self.history) / RAMP_FRAMES - desired) if share > 0.0 else desired
 
 
+class WheelCorrection:
+  """Slow correction from the steering wheel sensor. Holds still when a hand is felt, the strength is low or a limit is hit."""
+
+  def __init__(self):
+    self.torque = FirstOrderFilter(0.0, CORRECTION_HAND_RC, DT_CTRL)
+    self.expected = FirstOrderFilter(0.0, RESPONSE_V[0], DT_CTRL)
+    self.history: deque[float] = deque([0.0] * RESPONSE_FRAMES, maxlen=RESPONSE_FRAMES)
+    self.value = 0.0
+
+  def reset(self, wheel: float) -> None:
+    self.history.extend([wheel] * RESPONSE_FRAMES)
+    self.expected.x = wheel
+    self.value = 0.0
+
+  def update(self, desired: float, wheel: float, v_ego: float, torque: float, pressed: bool, can_learn: bool) -> float:
+    self.expected.update_alpha(float(np.interp(v_ego, RESPONSE_BP, RESPONSE_V)))
+    last = self.expected.x
+    expected = self.expected.update(self.history[0])
+    self.history.append(desired)
+    hand = abs(self.torque.update(torque)) >= CORRECTION_HAND_TORQUE
+    # what a curve needed goes away with the curve, so it isn't left over when the wheel comes back
+    if abs(last) > 1.0 and abs(expected) < abs(last) and expected * last > 0.0 and self.value * expected > 0.0:
+      self.value *= expected / last
+    if pressed:
+      self.value *= 1.0 - CORRECTION_BLEED
+    elif not hand and can_learn:
+      error = expected - wheel
+      self.value += CORRECTION_KI * (2.0 if error * expected < 0.0 else 1.0) * DT_CTRL * error
+    limit = min(CORRECTION_BASE_DEG + CORRECTION_SHARE * abs(desired), CORRECTION_MAX_DEG)
+    share = float(np.interp(v_ego, CORRECTION_SPEED_BP, CORRECTION_SPEED_V))
+    self.value = float(np.clip(self.value, -limit * share, limit * share))
+    return desired + self.value
+
+
 class WindLateral:
   def __init__(self, CP, CAN):
     self.experiments = SteeringExperiments()  # set once by openpilot when a drive starts
@@ -98,6 +146,8 @@ class WindLateral:
     self.driver_override = False
     self.smooth = FirstOrderFilter(0.0, 0.0, DT_CTRL)
     self.ramp = ModelRamp()
+    self.correction = WheelCorrection()
+    self.limited = False  # the last angle was held back by a limit
 
   def update(self, CC, CS, now_nanos: int, frame: int) -> bool:
     """Returns whether the request is active this tick. apply_angle_last and gain_last are the frame values."""
@@ -117,15 +167,24 @@ class WindLateral:
                   abs(measured) <= bound and abs(self.apply_angle_last) <= bound)
 
     desired = float(np.clip(CC.actuators.steeringAngleDeg, -WIND_TARGET_ANGLE_MAX, WIND_TARGET_ANGLE_MAX))
-    desired = self._correct_reference(desired, active, CS, CC, bound, rejected, now_nanos)
-    desired = boosted_angle(desired, out.vEgoRaw) if active else desired
+    if not self.experiments.wheel_correction:
+      desired = self._correct_reference(desired, active, CS, CC, bound, rejected, now_nanos)
+      desired = boosted_angle(desired, out.vEgoRaw) if active else desired
+    elif active:
+      share = float(np.interp(out.vEgoRaw, CORRECTION_SPEED_BP, CORRECTION_SPEED_V))
+      desired += (1.0 - share) * (boosted_angle(desired, out.vEgoRaw) - desired)
     # the ramp (command cap only), then light smoothing below 10 mph; both start from where the wheel is whenever the request (re)starts
     if active and not rejected:
       if self.experiments.command_cap:
         desired = self.ramp.update(desired, out.vEgoRaw)
       self.smooth.update_alpha(float(np.interp(out.vEgoRaw, SMOOTH_BP, SMOOTH_V)))
       desired = self.smooth.update(desired)
+      if self.experiments.wheel_correction:
+        full_strength = self.gain_last >= gain_ceiling(out.vEgoRaw) - 0.1
+        desired = self.correction.update(desired, out.steeringAngleDeg, out.vEgoRaw, out.steeringTorque, out.steeringPressed,
+                                         full_strength and not self.limited)
     else:
+      self.correction.reset(out.steeringAngleDeg)
       self.smooth.x = measured
       self.ramp.reset(measured)
     angle = apply_steer_angle_limits_vm(desired, self.apply_angle_last, out.vEgoRaw, measured, active, self.params, self.VM)
@@ -137,6 +196,7 @@ class WindLateral:
       angle = float(np.clip(angle, self.apply_angle_last - delta, self.apply_angle_last + delta))
     self.apply_angle_last = apply_steer_angle_limits_vm(angle, self.apply_angle_last, safety_speed, measured, active,
                                                         self.params, self.VM)
+    self.limited = abs(self.apply_angle_last - desired) > 0.1
     self.gain_last = angle_torque_reduction_gain(self._driver_torque(out, active), out.vEgoRaw, active, self.gain_last,
                                                  high_speed_ceiling=gain_ceiling(out.vEgoRaw))
     return active

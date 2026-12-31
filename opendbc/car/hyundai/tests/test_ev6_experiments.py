@@ -5,10 +5,10 @@ import unittest
 
 from opendbc.car.hyundai.ev6_experiments import SteeringExperiments
 from opendbc.car.hyundai.ev6_hda2 import angle_torque_reduction_gain
-from opendbc.car.hyundai.ev6_long_lateral import (BOOST_MAX_DEG, CAPPED_ANGLE_RATE, RAMP_FRAMES, WIND_TARGET_ANGLE_MAX, ModelRamp)
+from opendbc.car.hyundai.ev6_long_lateral import (BOOST_MAX_DEG, CORRECTION_MAX_DEG, CAPPED_ANGLE_RATE, RAMP_FRAMES, WIND_TARGET_ANGLE_MAX, ModelRamp)
 from opendbc.car.hyundai.tests.test_ev6_long_lateral import make_cc, make_cs, wind_lateral
 
-ALL = [SteeringExperiments(*x) for x in itertools.product((False, True), repeat=2)]
+ALL = [SteeringExperiments(*x) for x in itertools.product((False, True), repeat=3)]
 
 
 def lateral(**kwargs):
@@ -19,7 +19,7 @@ def lateral(**kwargs):
 
 class TestDefaults(unittest.TestCase):
   def test_everything_is_off(self):
-    self.assertEqual(wind_lateral().experiments, SteeringExperiments(False, False))
+    self.assertEqual(wind_lateral().experiments, SteeringExperiments(False, False, False))
 
 
 class TestCommandCap(unittest.TestCase):
@@ -90,6 +90,77 @@ class TestTorqueFilter(unittest.TestCase):
     self.assertEqual(self._strengths(push, 20.2, torque_filter=True), self._strengths(push, 20.2))
 
 
+class TestWheelCorrection(unittest.TestCase):
+  """The wheel follows 40 ms + 120 ms late and stops short by a share, like the car. The motor angle is a separate signal."""
+
+  @staticmethod
+  def _drive(ask, v_ego, frames, reach=0.9, torque=lambda i: 0.0, pressed=lambda i: False, **kwargs):
+    lat, sent, wheel, wheels, values = lateral(**{'wheel_correction': True, **kwargs}), [0.0] * 5, 0.0, [], []
+    for i in range(frames):
+      wheel += 0.01 / 0.13 * (reach * sent[-5] - wheel)
+      cs = make_cs(v_ego=v_ego, angle=wheel, torque=torque(i))
+      cs.out.steeringAngleDeg = wheel
+      cs.out.steeringPressed = pressed(i)
+      lat.update(make_cc(angle_deg=ask(i)), cs, (i + 1) * 10_000_000, frame=i + 1)
+      sent.append(lat.apply_angle_last)
+      wheels.append(wheel)
+      values.append(lat.correction.value)
+    return wheels, values, sent[5:]
+
+  def test_the_wheel_reaches_the_angle_asked(self):
+    for v_ego, ask, reach in ((11.5, 12.0, 0.92), (12.0, 10.0, 0.92), (20.0, 6.0, 0.90), (30.0, 5.0, 0.88), (30.0, -5.0, 0.88)):
+      wheels, _, _ = self._drive(lambda i, a=ask: a, v_ego, 900, reach)
+      self.assertAlmostEqual(wheels[-1], ask, delta=0.05)
+      self.assertLess(max(abs(w) for w in wheels), abs(ask) * 1.02)
+
+  def test_coming_out_of_a_curve_it_does_not_overshoot(self):
+    def ask(i):
+      return max(15.0 - max(i - 500, 0) * 0.1, 0.0)  # 10 deg/s back to straight
+    wheels, values, _ = self._drive(ask, 13.0, 900, reach=0.92)
+    ideal, x = [], 0.0  # a wheel that reaches all of the angle, just as late
+    for i in range(900):
+      x += 0.01 / 0.13 * (ask(max(i - 4, 0)) - x)
+      ideal.append(x)
+    self.assertLess(max(w - a for w, a in zip(wheels[500:], ideal[500:], strict=True)), 0.15)
+    self.assertLess(abs(values[-1]), 0.1)
+
+  def test_a_wheel_that_follows_gets_no_correction(self):
+    _, values, _ = self._drive(lambda i: 8.0 * math.sin(i / 100), 20.0, 1200, reach=1.0)
+    self.assertLess(max(abs(x) for x in values[300:]), 0.15)
+
+  def test_it_never_passes_its_limit(self):
+    _, values, _ = self._drive(lambda i: 10.0, 20.0, 900, reach=0.5)
+    self.assertAlmostEqual(max(values), 1.7, places=3)
+    _, values, _ = self._drive(lambda i: 25.0, 12.0, 900, reach=0.5)
+    self.assertAlmostEqual(max(values), CORRECTION_MAX_DEG, places=3)
+
+  def test_below_22_mph_it_is_the_driven_steering(self):
+    def ask(i):
+      return 40.0 * math.sin(i / 90)
+    for v_ego in (3.0, 6.0, 9.8):
+      self.assertEqual(self._drive(ask, v_ego, 700)[2], self._drive(ask, v_ego, 700, wheel_correction=False)[2])
+
+  def test_a_hand_holds_it_and_steering_lets_it_go(self):
+    _, values, _ = self._drive(lambda i: 6.0, 25.0, 1200, torque=lambda i: 100.0 if i >= 800 else 0.0)
+    self.assertLess(max(values[830:]) - min(values[830:]), 1e-9)
+    _, values, _ = self._drive(lambda i: 6.0, 25.0, 1200, torque=lambda i: 300.0 if i >= 800 else 0.0, pressed=lambda i: i >= 805)
+    self.assertLess(abs(values[1000]), abs(values[804]) * 0.05)
+
+  def test_it_does_not_build_up_against_a_limit(self):
+    lat = lateral(wheel_correction=True)
+    for i in range(400):  # asks for far more than the side-force limit allows
+      cs = make_cs(v_ego=20.0, angle=lat.apply_angle_last)
+      cs.out.steeringAngleDeg = lat.apply_angle_last
+      lat.update(make_cc(angle_deg=150.0), cs, (i + 1) * 10_000_000, frame=i + 1)
+    self.assertLess(abs(lat.correction.value), 0.3)
+
+  def test_a_new_request_starts_from_zero(self):
+    lat = lateral(wheel_correction=True)
+    lat.correction.value = 1.5
+    lat.update(make_cc(lat=False), make_cs(v_ego=20.0, angle=3.0), 10_000_000, frame=1)
+    self.assertEqual(lat.correction.value, 0.0)
+
+
 class TestTogether(unittest.TestCase):
   def test_the_cap_holds_in_every_combination(self):
     self.assertLess(CAPPED_ANGLE_RATE, 2.33)
@@ -122,7 +193,7 @@ class TestTogether(unittest.TestCase):
       lat.experiments = exp
       for frame in range(1, 400):
         lat.update(make_cc(angle_deg=400.0), make_cs(v_ego=4.0, angle=lat.apply_angle_last), frame * 10_000_000, frame=frame)
-      self.assertLessEqual(lat.apply_angle_last, WIND_TARGET_ANGLE_MAX + BOOST_MAX_DEG, exp)
+      self.assertLessEqual(lat.apply_angle_last, WIND_TARGET_ANGLE_MAX + max(BOOST_MAX_DEG, CORRECTION_MAX_DEG), exp)
 
 
 if __name__ == "__main__":

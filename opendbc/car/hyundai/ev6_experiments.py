@@ -9,4 +9,5 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class SteeringExperiments:
   command_cap: bool = False      # at most 220 deg/s, and each model step spread over five frames
+  wheel_correction: bool = False  # steer to the wheel's own angle sensor instead of the fixed boost
   torque_filter: bool = False    # keep column-torque shake from lowering the strength
