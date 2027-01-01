@@ -159,32 +159,23 @@ class TestWindLongSpeedLimit(unittest.TestCase):
 
 
 class TestWindLongStarButton(unittest.TestCase):
-  """Star (custom) button. PARKED TEST, to confirm WIND_STAR_SLOT (MEDIA_SLOT_30):
-
-    1. Park the car, engage nothing, and note the wall-clock time.
-    2. Press the star button three times, about 1 s apart. Wait 5 s.
-    3. Press the phone button once.
-    4. On the SSD, the rlog must show STEERING_WHEEL_MEDIA_BUTTONS (0x448) bits 30:2 changing 0 -> 1 -> 0 exactly
-       three times (3 short pulses). If the bookmark fires, carState.buttonEvents has altButton2 pressed=True x3.
-       If nothing changes on 30:2, the star lives in another slot: move WIND_STAR_SLOT to the slot that does change
-       (32 or 36, or a byte 5-7 signal, which needs a DBC entry) and re-run this test.
-    The unit test below only checks the carstate mapping; it cannot prove the car's slot.
-  """
+  """Star (custom) button: slot 44 of 0x448, from two parked presses on Dec 31, 2026. Each press was one frame, 0.2 s."""
 
   def media(self, slot, value):
     return [("STEERING_WHEEL_MEDIA_BUTTONS", {f"MEDIA_SLOT_{slot}": value})]
 
   def test_star_press_and_release_emit_one_alt_button_pair(self):
     cp = wind_cp()
-    schedule = {i: self.media(30, 1) for i in range(10, 16)}
-    outs = run_sequence(cp, 30, names={n for n, _ in REQUIRED}, extra_fn=lambda i: schedule.get(i, self.media(30, 0)))
+    schedule = {i: self.media(44, 1) for i in range(10, 16)}
+    outs = run_sequence(cp, 30, names={n for n, _ in REQUIRED}, extra_fn=lambda i: schedule.get(i, self.media(44, 0)))
     events = [(e.pressed, e.type) for o in outs for e in o.buttonEvents if e.type == WIND_STAR_BUTTON]
     self.assertEqual(events, [(True, WIND_STAR_BUTTON), (False, WIND_STAR_BUTTON)])
 
-  def test_seek_slots_never_bookmark(self):
+  def test_seek_and_the_old_guess_never_bookmark(self):
     cp = wind_cp()
     outs = run_sequence(cp, 30, names={n for n, _ in REQUIRED},
-                        extra_fn=lambda i: self.media(26, 1 if 5 <= i < 10 else 0) + self.media(28, 1 if 15 <= i < 20 else 0))
+                        extra_fn=lambda i: self.media(26, 1 if 5 <= i < 10 else 0) + self.media(28, 1 if 15 <= i < 20 else 0) +
+                        self.media(30, 1 if 22 <= i < 26 else 0))
     events = [e for o in outs for e in o.buttonEvents if e.type == WIND_STAR_BUTTON]
     self.assertEqual(events, [])
 

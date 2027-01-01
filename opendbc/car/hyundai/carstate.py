@@ -23,10 +23,9 @@ WIND_BSM_MAX_AGE_NS = 200_000_000
 WIND_SIGN_MAX_AGE_NS = 1_000_000_000
 WIND_SIGN_MAX_VALUE = 0xFC
 
-# EV6 Wind long steering-wheel media frame (0x448, bus 1): eight 2-bit slots, 1 = pressed. The star (custom) button's
-# slot is NOT confirmed. The logs never show a press on 30/32/36 (the slots left free by seek 26/28, mute 24 and volume
-# 34/38). WIND_STAR_SLOT is the best candidate; the user must confirm it with the parked test in test_ev6_long_carstate.py.
-WIND_STAR_SLOT = "MEDIA_SLOT_30"
+# EV6 Wind long steering-wheel media frame (0x448, bus 1): 2-bit slots, 1 = pressed. The star (custom) button is slot 44: John
+# pressed it twice, parked, on Dec 31, 2026, and nothing else in the frame moved. Slot 30, used before, was a guess and never moved.
+WIND_STAR_SLOT = "MEDIA_SLOT_44"
 WIND_STAR_BUTTON = ButtonType.altButton2  # no Hyundai port uses it; selfdrived publishes bookmarkButton on this type only
 
 # Cancel button can sometimes be ACC pause/resume button, main button can also enable on some cars
